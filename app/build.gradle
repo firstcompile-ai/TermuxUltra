@@ -44,8 +44,8 @@ android {
         applicationId "com.termuxultra.free"
         minSdkVersion project.properties.minSdkVersion.toInteger()
         targetSdkVersion project.properties.targetSdkVersion.toInteger()
-        versionCode 11
-        versionName "2.0.0"
+        versionCode 12
+        versionName "2.0.1"
 
         if (appVersionName) versionName = appVersionName
         validateVersionName(versionName)

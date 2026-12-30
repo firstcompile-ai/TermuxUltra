@@ -421,6 +421,8 @@ public final class ExtraKeysView extends GridLayout {
                     button.setIconTint(android.content.res.ColorStateList.valueOf(mButtonTextColor));
                     button.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
                     button.setIconPadding(0);
+                    button.setInsetTop(0);
+                    button.setInsetBottom(0);
                     button.setIconSize((int) (18 * getResources().getDisplayMetrics().density));
                 }
 
