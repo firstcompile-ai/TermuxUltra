@@ -538,11 +538,11 @@ final class TermuxInstaller {
             if (xdgPropFile.exists()) return;
 
             String defaults =
-                "# Termux Ultra default configuration (v2)\n" +
+                "# Termux Ultra default configuration (v3)\n" +
                 "# Edit freely — your changes are preserved across updates.\n\n" +
                 "extra-keys = [ \\\n" +
-                "  ['DRAWER','ESC',{key:'/',popup:'\\\\'},{key:'-',popup:'_'},'HOME','UP','END','PGUP'], \\\n" +
-                "  ['KEYBOARD','TAB','CTRL','ALT','LEFT','DOWN','RIGHT','PGDN'] \\\n" +
+                "  ['DRAWER','ATTACH','ESC',{key:'/',popup:'\\\\'},{key:'-',popup:'_'},{key:'UP',popup:'PGUP'},{key:'END',popup:'HOME'}], \\\n" +
+                "  ['KEYBOARD','TAB','CTRL','ALT','LEFT',{key:'DOWN',popup:'PGDN'},'RIGHT'] \\\n" +
                 "]\n\n" +
                 "use-black-ui = true\n" +
                 "bell-character = ignore\n" +
@@ -550,13 +550,15 @@ final class TermuxInstaller {
                 "enforce-char-based-input = true\n";
 
             if (propFile.exists()) {
-                // Only auto-upgrade the untouched v1.0.6 auto-generated default file (preserve any user edits)
+                // Only auto-upgrade untouched auto-generated defaults (v1/v2); preserve any user edits
                 byte[] bytes = new byte[(int) Math.min(propFile.length(), 4096)];
                 try (java.io.FileInputStream fis = new java.io.FileInputStream(propFile)) {
                     int n = fis.read(bytes);
                     if (n <= 0) return;
                     String existing = new String(bytes, 0, n, java.nio.charset.StandardCharsets.UTF_8);
-                    if (!existing.startsWith("# Termux Ultra default configuration\n") || existing.contains("DRAWER")) {
+                    boolean isOldDefault = existing.startsWith("# Termux Ultra default configuration\n")
+                        || existing.startsWith("# Termux Ultra default configuration (v2)\n");
+                    if (!isOldDefault || existing.contains("ATTACH")) {
                         return;
                     }
                 }

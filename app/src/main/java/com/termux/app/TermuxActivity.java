@@ -192,6 +192,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT = "terminal_toolbar_text_input";
     private static final String ARG_ACTIVITY_RECREATED = "activity_recreated";
 
+    private static final int REQUEST_ATTACH_FILES = 1042;
     private static final String LOG_TAG = "TermuxActivity";
 
     @Override
@@ -798,7 +799,127 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         Logger.logVerbose(LOG_TAG, "onActivityResult: requestCode: " + requestCode + ", resultCode: "  + resultCode + ", data: "  + IntentUtils.getIntentString(data));
         if (requestCode == PermissionUtils.REQUEST_GRANT_STORAGE_PERMISSION) {
             requestStoragePermission(true);
+        } else if (requestCode == REQUEST_ATTACH_FILES && resultCode == RESULT_OK && data != null) {
+            handleAttachedFilesResult(data);
         }
+    }
+
+    /** Open Android's native multi-select picker for images, videos, PDFs, or any file. */
+    public void openAttachFilePicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(Intent.createChooser(intent, "Attach file(s)"), REQUEST_ATTACH_FILES);
+        } catch (Exception e) {
+            showToast("Unable to open file picker: " + e.getMessage(), true);
+        }
+    }
+
+    private void handleAttachedFilesResult(@NonNull Intent data) {
+        final java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
+        if (data.getClipData() != null) {
+            android.content.ClipData clip = data.getClipData();
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u != null) uris.add(u);
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        if (uris.isEmpty()) return;
+
+        new Thread(() -> {
+            java.io.File uploadsDir = new java.io.File(TermuxConstants.TERMUX_HOME_DIR_PATH, "uploads");
+            if (!uploadsDir.exists() && !uploadsDir.mkdirs()) {
+                runOnUiThread(() -> showToast("Failed to create ~/uploads directory", true));
+                return;
+            }
+
+            final StringBuilder insertText = new StringBuilder();
+            int copied = 0;
+            String lastName = "";
+            byte[] buf = new byte[16384];
+
+            for (Uri uri : uris) {
+                try {
+                    String displayName = queryUriDisplayName(uri);
+                    if (displayName == null || displayName.trim().isEmpty()) {
+                        displayName = "file_" + System.currentTimeMillis();
+                    }
+                    // Sanitize filename
+                    displayName = displayName.replaceAll("[/\\\\\\r\\n\\t\"'`$]", "_").trim();
+                    if (displayName.isEmpty()) displayName = "file_" + System.currentTimeMillis();
+
+                    java.io.File dest = new java.io.File(uploadsDir, displayName);
+                    if (dest.exists()) {
+                        int dot = displayName.lastIndexOf('.');
+                        String base = dot > 0 ? displayName.substring(0, dot) : displayName;
+                        String ext = dot > 0 ? displayName.substring(dot) : "";
+                        int idx = 2;
+                        while (dest.exists()) {
+                            dest = new java.io.File(uploadsDir, base + "_" + idx + ext);
+                            idx++;
+                        }
+                    }
+
+                    try (java.io.InputStream is = getContentResolver().openInputStream(uri);
+                         java.io.FileOutputStream fos = new java.io.FileOutputStream(dest)) {
+                        if (is == null) continue;
+                        int n;
+                        while ((n = is.read(buf)) != -1) {
+                            fos.write(buf, 0, n);
+                        }
+                    }
+
+                    String absPath = dest.getAbsolutePath();
+                    if (absPath.contains(" ")) {
+                        insertText.append("'").append(absPath.replace("'", "'\\''")).append("' ");
+                    } else {
+                        insertText.append(absPath).append(" ");
+                    }
+                    lastName = dest.getName();
+                    copied++;
+                } catch (Exception e) {
+                    Logger.logError(LOG_TAG, "Failed to attach URI " + uri + ": " + e.getMessage());
+                }
+            }
+
+            final int finalCopied = copied;
+            final String finalLastName = lastName;
+            final String toWrite = insertText.toString();
+            runOnUiThread(() -> {
+                if (finalCopied <= 0) {
+                    showToast("Failed to attach selected file(s)", true);
+                    return;
+                }
+                if (mTerminalView != null && mTerminalView.getCurrentSession() != null) {
+                    mTerminalView.getCurrentSession().write(toWrite);
+                }
+                String msg = finalCopied == 1
+                    ? "Attached: ~/uploads/" + finalLastName
+                    : "Attached " + finalCopied + " files to ~/uploads/";
+                showToast(msg, false);
+            });
+        }, "TermuxUltraAttachFiles").start();
+    }
+
+    private String queryUriDisplayName(Uri uri) {
+        try (android.database.Cursor cursor = getContentResolver().query(
+                uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) return cursor.getString(idx);
+            }
+        } catch (Exception ignored) {}
+        String seg = uri.getLastPathSegment();
+        if (seg != null) {
+            int slash = seg.lastIndexOf('/');
+            return slash >= 0 ? seg.substring(slash + 1) : seg;
+        }
+        return null;
     }
 
     @Override
