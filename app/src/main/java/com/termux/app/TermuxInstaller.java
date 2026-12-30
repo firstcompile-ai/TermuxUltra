@@ -111,6 +111,9 @@ final class TermuxInstaller {
         // Install terminal `ultra-update` CLI tool ([Y/n] prompt just like pkg upgrade)
         installUltraUpdateCliIfNeeded();
 
+        // Install custom Termux Ultra MOTD banner (~/.termux/motd.sh, safe across pkg upgrade)
+        installDefaultMotdIfMissing();
+
         // If prefix directory exists and was extracted with clean proot prefix marker, we're done
         boolean needsCleanProotReinstall = false;
         if (FileUtils.directoryFileExists(TERMUX_PREFIX_DIR_PATH, true)) {
@@ -395,6 +398,53 @@ final class TermuxInstaller {
                 }
             }
         }.start();
+    }
+
+    private static void installDefaultMotdIfMissing() {
+        if ("com.termux".equals(TermuxConstants.TERMUX_PACKAGE_NAME)) return;
+        try {
+            File termuxDir = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".termux");
+            if (!termuxDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                termuxDir.mkdirs();
+            }
+            File motdFile = new File(termuxDir, "motd.sh");
+            if (motdFile.exists()) return;
+
+            String motd =
+                "#!/data/data/com.termux/files/usr/bin/sh\n" +
+                "cat <<'BANNER'\n" +
+                "Welcome to Termux Ultra!\n" +
+                "\n" +
+                "Repo:       https://github.com/firstcompile-ai/TermuxUltra\n" +
+                "App Update: ultra-update\n" +
+                "\n" +
+                "Working with packages:\n" +
+                "\n" +
+                " - Search:  pkg search <query>\n" +
+                " - Install: pkg install <package>\n" +
+                " - Upgrade: pkg upgrade\n" +
+                "\n" +
+                "Subscribing to additional repositories:\n" +
+                "\n" +
+                " - Root:    pkg install root-repo\n" +
+                " - X11:     pkg install x11-repo\n" +
+                "\n" +
+                "For fixing any repository issues,\n" +
+                "try 'termux-change-repo' command.\n" +
+                "\n" +
+                "Report issues at https://github.com/firstcompile-ai/TermuxUltra/issues\n" +
+                "BANNER\n";
+
+            try (FileOutputStream fos = new FileOutputStream(motdFile)) {
+                fos.write(motd.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            //noinspection OctalInteger
+            Os.chmod(motdFile.getAbsolutePath(), 0700);
+            Logger.logInfo(LOG_TAG, "Created default MOTD at " + motdFile.getAbsolutePath());
+        } catch (Exception e) {
+            Logger.logError(LOG_TAG, "Failed to create default motd.sh: " + e.getMessage());
+        }
     }
 
     private static void installUltraUpdateCliIfNeeded() {
