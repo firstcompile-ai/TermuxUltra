@@ -107,6 +107,7 @@ final class TermuxInstaller {
             if (TermuxFileUtils.isTermuxPrefixDirectoryEmpty()) {
                 Logger.logInfo(LOG_TAG, "The termux prefix directory \"" + TERMUX_PREFIX_DIR_PATH + "\" exists but is empty or only contains specific unimportant files.");
             } else {
+                applyCustomPrefixPatches();
                 whenDone.run();
                 return;
             }
@@ -228,6 +229,9 @@ final class TermuxInstaller {
                     }
 
                     Logger.logInfo(LOG_TAG, "Bootstrap packages installed successfully.");
+
+                    // Apply custom prefix login/apt patches so bash and dpkg do not fail on hardcoded com.termux paths
+                    applyCustomPrefixPatches();
 
                     // Recreate env file since termux prefix was wiped earlier
                     TermuxShellEnvironment.writeEnvironmentToFile(activity);
@@ -380,6 +384,96 @@ final class TermuxInstaller {
                 }
             }
         }.start();
+    }
+
+    private static void applyCustomPrefixPatches() {
+        if ("com.termux".equals(TermuxConstants.TERMUX_PACKAGE_NAME)) return;
+        String prefix = TermuxConstants.TERMUX_PREFIX_DIR_PATH;
+
+        // 1) Patch $PREFIX/bin/login to avoid hardcoded dpkg config error and bash -l /data/data/com.termux/files/usr/etc/profile error
+        File loginFile = new File(prefix, "bin/login");
+        if (loginFile.isFile()) {
+            try {
+                byte[] bytes = new byte[(int) loginFile.length()];
+                try (java.io.FileInputStream fis = new java.io.FileInputStream(loginFile)) {
+                    int off = 0;
+                    while (off < bytes.length) {
+                        int r = fis.read(bytes, off, bytes.length - off);
+                        if (r <= 0) break;
+                        off += r;
+                    }
+                }
+                String content = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                String updated = content;
+
+                // Ensure custom prefix path and APT_CONFIG are exported
+                if (!updated.contains("TERMUX_ULTRA_LOGIN_PATCHED")) {
+                    updated = updated.replace("/data/data/com.termux/files/",
+                        "/data/data/" + TermuxConstants.TERMUX_PACKAGE_NAME + "/files/");
+
+                    // Replace dpkg --compare-versions check (triggers hardcoded dpkg.cfg.d Permission denied)
+                    updated = updated.replace(
+                        "{ [ -n \"$(command -v dpkg)\" ] && dpkg --compare-versions \"$TERMUX_VERSION\" lt 0.119.0; }",
+                        "[ -n \"$(command -v dpkg)\" ]"
+                    );
+
+                    // Launch bash with --noprofile --rcfile "$PREFIX/etc/profile" instead of -l
+                    updated = updated.replace(
+                        "exec \"$SHELL\" -l \"$@\"",
+                        "export APT_CONFIG=\"" + prefix + "/etc/apt/apt.conf\"\n" +
+                        "if [ \"$(basename \"$SHELL\")\" = \"bash\" ] && [ -r \"" + prefix + "/etc/profile\" ]; then\n" +
+                        "\texec \"$SHELL\" --noprofile --rcfile \"" + prefix + "/etc/profile\" \"$@\"\n" +
+                        "else\n" +
+                        "\texec \"$SHELL\" \"$@\"\n" +
+                        "fi"
+                    );
+
+                    // Add marker comment on second line (preserving shebang on line 1)
+                    int nl = updated.indexOf('\n');
+                    if (nl > 0) {
+                        updated = updated.substring(0, nl + 1) + "# TERMUX_ULTRA_LOGIN_PATCHED\n" + updated.substring(nl + 1);
+                    }
+
+                    if (!updated.equals(content)) {
+                        try (FileOutputStream fos = new FileOutputStream(loginFile)) {
+                            fos.write(updated.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        }
+                        //noinspection OctalInteger
+                        Os.chmod(loginFile.getAbsolutePath(), 0700);
+                    }
+                }
+            } catch (Exception e) {
+                Logger.logError(LOG_TAG, "Failed to patch bin/login: " + e.getMessage());
+            }
+        }
+
+        // 2) Ensure $PREFIX/etc/apt/apt.conf points apt directories to custom prefix
+        try {
+            File aptConfDir = new File(prefix, "etc/apt");
+            if (aptConfDir.isDirectory() || aptConfDir.mkdirs()) {
+                File aptConf = new File(aptConfDir, "apt.conf");
+                String confText =
+                    "Dir \"" + prefix + "\";\n" +
+                    "Dir::Etc \"etc/apt\";\n" +
+                    "Dir::Etc::SourceList \"sources.list\";\n" +
+                    "Dir::Etc::SourceParts \"sources.list.d\";\n" +
+                    "Dir::Etc::Parts \"apt.conf.d\";\n" +
+                    "Dir::Etc::TrustedParts \"trusted.gpg.d\";\n" +
+                    "Dir::State \"var/lib/apt\";\n" +
+                    "Dir::State::status \"" + prefix + "/var/lib/dpkg/status\";\n" +
+                    "Dir::Cache \"var/cache/apt\";\n" +
+                    "Dir::Log \"var/log/apt\";\n" +
+                    "Dir::Bin::dpkg \"" + prefix + "/bin/dpkg\";\n" +
+                    "DPkg::Options:: \"--admindir=" + prefix + "/var/lib/dpkg\";\n" +
+                    "DPkg::Options:: \"--force-confdef\";\n" +
+                    "DPkg::Options:: \"--force-confold\";\n";
+                try (FileOutputStream fos = new FileOutputStream(aptConf)) {
+                    fos.write(confText.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+        } catch (Exception e) {
+            Logger.logError(LOG_TAG, "Failed to write apt.conf: " + e.getMessage());
+        }
     }
 
     private static void rewritePrefixIfText(File file, boolean allowNonShebang) {
