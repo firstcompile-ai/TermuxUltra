@@ -105,6 +105,9 @@ final class TermuxInstaller {
         // Always ensure bundled ultra-proot launcher is installed outside $PREFIX (survives pkg upgrade)
         installUltraProotIfNeeded(activity);
 
+        // Create default ~/.termux/termux.properties with 2-row Extra Keys & swipe-up alternates (only if missing)
+        installDefaultTermuxPropertiesIfMissing();
+
         // If prefix directory exists and was extracted with clean proot prefix marker, we're done
         boolean needsCleanProotReinstall = false;
         if (FileUtils.directoryFileExists(TERMUX_PREFIX_DIR_PATH, true)) {
@@ -386,6 +389,39 @@ final class TermuxInstaller {
                 }
             }
         }.start();
+    }
+
+    private static void installDefaultTermuxPropertiesIfMissing() {
+        try {
+            File termuxDir = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".termux");
+            File propFile = new File(termuxDir, "termux.properties");
+            File xdgPropFile = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".config/termux/termux.properties");
+            if (propFile.exists() || xdgPropFile.exists()) return;
+
+            if (!termuxDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                termuxDir.mkdirs();
+            }
+
+            String defaults =
+                "# Termux Ultra default configuration\n" +
+                "# Edit freely — your changes are preserved across updates.\n\n" +
+                "extra-keys = [ \\\n" +
+                "  ['ESC',{key:'/',popup:'\\\\'},{key:'-',popup:'_'},'HOME','UP','END','PGUP'], \\\n" +
+                "  ['TAB','CTRL','ALT','LEFT','DOWN','RIGHT','PGDN'] \\\n" +
+                "]\n\n" +
+                "use-black-ui = true\n" +
+                "bell-character = ignore\n" +
+                "terminal-cursor-blink-rate = 600\n" +
+                "enforce-char-based-input = true\n";
+
+            try (FileOutputStream fos = new FileOutputStream(propFile)) {
+                fos.write(defaults.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            Logger.logInfo(LOG_TAG, "Created default " + propFile.getAbsolutePath());
+        } catch (Exception e) {
+            Logger.logError(LOG_TAG, "Failed to create default termux.properties: " + e.getMessage());
+        }
     }
 
     private static void installUltraProotIfNeeded(Context context) {

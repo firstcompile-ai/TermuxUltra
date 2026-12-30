@@ -8,5 +8,9 @@
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
 -dontobfuscate
-#-renamesourcefileattribute SourceFile
-#-keepattributes SourceFile,LineNumberTable
+-keep class com.termux.terminal.JNI { *; }
+-keep class com.termux.app.TermuxInstaller { *; }
+-keep class com.termux.app.TermuxUpdateNotifier { *; }
+-keep class com.termux.shared.jni.** { *; }
+-keep class com.termux.shared.net.socket.local.** { *; }
+-dontwarn org.lsposed.hiddenapibypass.**
