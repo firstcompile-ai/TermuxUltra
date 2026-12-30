@@ -394,7 +394,7 @@ final class TermuxInstaller {
         File prootDir = new File(baseDir, "ultra-proot");
         File ultraLogin = new File(prootDir, "bin/ultra-login");
         File prootBin = new File(prootDir, "bin/proot");
-        File versionMarker = new File(prootDir, ".version_v1");
+        File versionMarker = new File(prootDir, ".version_v2");
 
         if (versionMarker.isFile() && prootBin.canExecute() && ultraLogin.canExecute()) {
             return;
@@ -429,12 +429,14 @@ final class TermuxInstaller {
                 binDir.mkdirs();
             }
 
+            String realAppDir = TermuxConstants.TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR_PATH;
             String realBase = TermuxConstants.TERMUX_FILES_DIR_PATH;
             String realPrefix = TermuxConstants.TERMUX_PREFIX_DIR_PATH;
             String realHome = TermuxConstants.TERMUX_HOME_DIR_PATH;
 
             String script =
                 "#!/system/bin/sh\n" +
+                "REAL_APP_DIR=\"" + realAppDir + "\"\n" +
                 "REAL_BASE=\"" + realBase + "\"\n" +
                 "REAL_PREFIX=\"" + realPrefix + "\"\n" +
                 "REAL_HOME=\"" + realHome + "\"\n" +
@@ -449,8 +451,7 @@ final class TermuxInstaller {
                 "    PROOT_LOADER_32=\"$PROOT_DIR/libexec/proot/loader32\" \\\n" +
                 "    PROOT_NO_SECCOMP=1 \\\n" +
                 "    \"$PROOT_DIR/bin/proot\" \\\n" +
-                "      -b \"$REAL_PREFIX:/data/data/com.termux/files/usr\" \\\n" +
-                "      -b \"$REAL_HOME:/data/data/com.termux/files/home\" \\\n" +
+                "      -b \"$REAL_APP_DIR:/data/data/com.termux\" \\\n" +
                 "      -w \"/data/data/com.termux/files/home\" \\\n" +
                 "      /system/bin/env \\\n" +
                 "        -u LD_LIBRARY_PATH -u LD_PRELOAD -u PROOT_TMP_DIR -u PROOT_LOADER -u PROOT_LOADER_32 -u PROOT_NO_SECCOMP -u APT_CONFIG \\\n" +
