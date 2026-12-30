@@ -102,18 +102,26 @@ final class TermuxInstaller {
             return;
         }
 
-        // If prefix directory exists, even if its a symlink to a valid directory and symlink is not broken/dangling
+        // Always ensure bundled ultra-proot launcher is installed outside $PREFIX (survives pkg upgrade)
+        installUltraProotIfNeeded(activity);
+
+        // If prefix directory exists and was extracted with clean proot prefix marker, we're done
+        boolean needsCleanProotReinstall = false;
         if (FileUtils.directoryFileExists(TERMUX_PREFIX_DIR_PATH, true)) {
             if (TermuxFileUtils.isTermuxPrefixDirectoryEmpty()) {
                 Logger.logInfo(LOG_TAG, "The termux prefix directory \"" + TERMUX_PREFIX_DIR_PATH + "\" exists but is empty or only contains specific unimportant files.");
+            } else if (!"com.termux".equals(TermuxConstants.TERMUX_PACKAGE_NAME) &&
+                !new File(TERMUX_PREFIX_DIR_PATH, ".ultra_proot_prefix_v1").exists()) {
+                Logger.logInfo(LOG_TAG, "Upgrading existing prefix to clean official Termux bootstrap for proot pkg/apt compatibility.");
+                needsCleanProotReinstall = true;
             } else {
-                applyCustomPrefixPatches();
                 whenDone.run();
                 return;
             }
         } else if (FileUtils.fileExists(TERMUX_PREFIX_DIR_PATH, false)) {
             Logger.logInfo(LOG_TAG, "The termux prefix directory \"" + TERMUX_PREFIX_DIR_PATH + "\" does not exist but another file exists at its destination.");
         }
+        final boolean isPrefixUpgrade = needsCleanProotReinstall;
 
         final ProgressDialog progress = ProgressDialog.show(activity, null, activity.getString(R.string.bootstrap_installer_body), true, false);
         new Thread() {
@@ -169,11 +177,6 @@ final class TermuxInstaller {
                                     if (parts.length != 2)
                                         throw new RuntimeException("Malformed symlink line: " + line);
                                     String oldPath = parts[0];
-                                    if (!"com.termux".equals(TermuxConstants.TERMUX_PACKAGE_NAME) &&
-                                        oldPath.startsWith("/data/data/com.termux/files/")) {
-                                        oldPath = oldPath.replace("/data/data/com.termux/files/",
-                                            "/data/data/" + TermuxConstants.TERMUX_PACKAGE_NAME + "/files/");
-                                    }
                                     String newPath = TERMUX_STAGING_PREFIX_DIR_PATH + "/" + parts[1];
                                     symlinks.add(Pair.create(oldPath, newPath));
 
@@ -200,12 +203,6 @@ final class TermuxInstaller {
                                         while ((readBytes = zipInput.read(buffer)) != -1)
                                             outStream.write(buffer, 0, readBytes);
                                     }
-                                    // Rewrite script shebangs and etc config paths from official Termux prefix to Termux Ultra prefix
-                                    if (!"com.termux".equals(TermuxConstants.TERMUX_PACKAGE_NAME) &&
-                                        targetFile.length() > 16 && targetFile.length() < 512 * 1024 &&
-                                        (zipEntryName.startsWith("bin/") || zipEntryName.startsWith("libexec/") || zipEntryName.startsWith("etc/"))) {
-                                        rewritePrefixIfText(targetFile, zipEntryName.startsWith("etc/"));
-                                    }
                                     if (zipEntryName.startsWith("bin/") || zipEntryName.startsWith("libexec") ||
                                         zipEntryName.startsWith("lib/apt/apt-helper") || zipEntryName.startsWith("lib/apt/methods")) {
                                         //noinspection OctalInteger
@@ -228,10 +225,15 @@ final class TermuxInstaller {
                         throw new RuntimeException("Moving termux prefix staging to prefix directory failed");
                     }
 
-                    Logger.logInfo(LOG_TAG, "Bootstrap packages installed successfully.");
+                    Logger.logInfo(LOG_TAG, "Bootstrap packages installed successfully." + (isPrefixUpgrade ? " (clean proot upgrade, $HOME preserved)" : ""));
 
-                    // Apply custom prefix login/apt patches so bash and dpkg do not fail on hardcoded com.termux paths
-                    applyCustomPrefixPatches();
+                    // Mark clean untouched official bootstrap prefix for ultra-proot bind-mount
+                    try {
+                        new File(TERMUX_PREFIX_DIR, ".ultra_proot_prefix_v1").createNewFile();
+                    } catch (Exception ignored) {}
+
+                    // Ensure ultra-proot launcher exists outside $PREFIX
+                    installUltraProotIfNeeded(activity);
 
                     // Recreate env file since termux prefix was wiped earlier
                     TermuxShellEnvironment.writeEnvironmentToFile(activity);
@@ -386,155 +388,94 @@ final class TermuxInstaller {
         }.start();
     }
 
-    private static void applyCustomPrefixPatches() {
+    private static void installUltraProotIfNeeded(Context context) {
         if ("com.termux".equals(TermuxConstants.TERMUX_PACKAGE_NAME)) return;
-        String prefix = TermuxConstants.TERMUX_PREFIX_DIR_PATH;
+        File baseDir = new File(TermuxConstants.TERMUX_FILES_DIR_PATH);
+        File prootDir = new File(baseDir, "ultra-proot");
+        File ultraLogin = new File(prootDir, "bin/ultra-login");
+        File prootBin = new File(prootDir, "bin/proot");
+        File versionMarker = new File(prootDir, ".version_v1");
 
-        // 0) Remove second-stage fallback script that invokes hardcoded com.termux dpkg path
-        File fallbackScript = new File(prefix, "etc/profile.d/01-termux-bootstrap-second-stage-fallback.sh");
-        if (fallbackScript.exists()) {
+        if (versionMarker.isFile() && prootBin.canExecute() && ultraLogin.canExecute()) {
+            return;
+        }
+
+        try {
+            byte[] buffer = new byte[8192];
+            try (ZipInputStream zis = new ZipInputStream(context.getAssets().open("ultra-proot-aarch64.zip"))) {
+                ZipEntry entry;
+                while ((entry = zis.getNextEntry()) != null) {
+                    if (entry.isDirectory()) continue;
+                    File outFile = new File(prootDir, entry.getName());
+                    File parent = outFile.getParentFile();
+                    if (parent != null && !parent.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        parent.mkdirs();
+                    }
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        int n;
+                        while ((n = zis.read(buffer)) != -1) {
+                            fos.write(buffer, 0, n);
+                        }
+                    }
+                    //noinspection OctalInteger
+                    Os.chmod(outFile.getAbsolutePath(), 0700);
+                }
+            }
+
+            File binDir = new File(prootDir, "bin");
+            if (!binDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                binDir.mkdirs();
+            }
+
+            String realBase = TermuxConstants.TERMUX_FILES_DIR_PATH;
+            String realPrefix = TermuxConstants.TERMUX_PREFIX_DIR_PATH;
+            String realHome = TermuxConstants.TERMUX_HOME_DIR_PATH;
+
+            String script =
+                "#!/system/bin/sh\n" +
+                "REAL_BASE=\"" + realBase + "\"\n" +
+                "REAL_PREFIX=\"" + realPrefix + "\"\n" +
+                "REAL_HOME=\"" + realHome + "\"\n" +
+                "PROOT_DIR=\"" + prootDir.getAbsolutePath() + "\"\n" +
+                "if [ -x \"$PROOT_DIR/bin/proot\" ] && [ -d \"$REAL_PREFIX/bin\" ] && [ -z \"${TERMUX_ULTRA_PROOT-}\" ]; then\n" +
+                "  mkdir -p \"$REAL_PREFIX/tmp\" \"$REAL_HOME\" 2>/dev/null\n" +
+                "  unset LD_PRELOAD\n" +
+                "  exec /system/bin/env \\\n" +
+                "    LD_LIBRARY_PATH=\"$PROOT_DIR/lib\" \\\n" +
+                "    PROOT_TMP_DIR=\"$REAL_PREFIX/tmp\" \\\n" +
+                "    PROOT_LOADER=\"$PROOT_DIR/libexec/proot/loader\" \\\n" +
+                "    PROOT_LOADER_32=\"$PROOT_DIR/libexec/proot/loader32\" \\\n" +
+                "    PROOT_NO_SECCOMP=1 \\\n" +
+                "    \"$PROOT_DIR/bin/proot\" \\\n" +
+                "      -b \"$REAL_PREFIX:/data/data/com.termux/files/usr\" \\\n" +
+                "      -b \"$REAL_HOME:/data/data/com.termux/files/home\" \\\n" +
+                "      -w \"/data/data/com.termux/files/home\" \\\n" +
+                "      /system/bin/env \\\n" +
+                "        -u LD_LIBRARY_PATH -u LD_PRELOAD -u PROOT_TMP_DIR -u PROOT_LOADER -u PROOT_LOADER_32 -u PROOT_NO_SECCOMP -u APT_CONFIG \\\n" +
+                "        HOME=\"/data/data/com.termux/files/home\" \\\n" +
+                "        PREFIX=\"/data/data/com.termux/files/usr\" \\\n" +
+                "        TMPDIR=\"/data/data/com.termux/files/usr/tmp\" \\\n" +
+                "        PATH=\"/data/data/com.termux/files/usr/bin\" \\\n" +
+                "        TERMUX_VERSION=\"0.118.0\" \\\n" +
+                "        TERMUX_MAIN_PACKAGE_FORMAT=\"debian\" \\\n" +
+                "        TERMUX_APP_PACKAGE_MANAGER=\"apt\" \\\n" +
+                "        TERMUX_ULTRA_PROOT=1 \\\n" +
+                "        /data/data/com.termux/files/usr/bin/login \"$@\"\n" +
+                "fi\n" +
+                "exec /system/bin/sh \"$@\"\n";
+
+            try (FileOutputStream fos = new FileOutputStream(ultraLogin)) {
+                fos.write(script.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            //noinspection OctalInteger
+            Os.chmod(ultraLogin.getAbsolutePath(), 0700);
             //noinspection ResultOfMethodCallIgnored
-            fallbackScript.delete();
-        }
-
-        // 1) Patch $PREFIX/bin/login to avoid hardcoded dpkg config, /etc/profile, and /etc/bash.bashrc Permission denied errors
-        File loginFile = new File(prefix, "bin/login");
-        if (loginFile.isFile()) {
-            try {
-                byte[] bytes = new byte[(int) loginFile.length()];
-                try (java.io.FileInputStream fis = new java.io.FileInputStream(loginFile)) {
-                    int off = 0;
-                    while (off < bytes.length) {
-                        int r = fis.read(bytes, off, bytes.length - off);
-                        if (r <= 0) break;
-                        off += r;
-                    }
-                }
-                String content = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
-
-                if (!content.contains("TERMUX_ULTRA_LOGIN_PATCHED_V2")) {
-                    String updated = content.replace("/data/data/com.termux/files/",
-                        "/data/data/" + TermuxConstants.TERMUX_PACKAGE_NAME + "/files/");
-
-                    // Replace dpkg --compare-versions check (triggers hardcoded dpkg.cfg.d Permission denied)
-                    updated = updated.replace(
-                        "{ [ -n \"$(command -v dpkg)\" ] && dpkg --compare-versions \"$TERMUX_VERSION\" lt 0.119.0; }",
-                        "[ -n \"$(command -v dpkg)\" ]"
-                    );
-
-                    // Build clean bash --noprofile --norc exec block with one-shot PROMPT_COMMAND sourcing $PREFIX/etc/profile
-                    String newExecBlock =
-                        "export APT_CONFIG=\"" + prefix + "/etc/apt/apt.conf\"\n" +
-                        "if [ \"$(basename \"$SHELL\")\" = \"bash\" ] && [ -r \"" + prefix + "/etc/profile\" ]; then\n" +
-                        "\tif [ $# = 0 ]; then\n" +
-                        "\t\texport TERMUX_ULTRA_INIT=1\n" +
-                        "\t\texport PROMPT_COMMAND='if [ -n \"${TERMUX_ULTRA_INIT-}\" ]; then unset TERMUX_ULTRA_INIT; unset PROMPT_COMMAND; [ -r \"" + prefix + "/etc/profile\" ] && . \"" + prefix + "/etc/profile\"; fi'\n" +
-                        "\tfi\n" +
-                        "\texec \"$SHELL\" --noprofile --norc \"$@\"\n" +
-                        "else\n" +
-                        "\texec \"$SHELL\" \"$@\"\n" +
-                        "fi";
-
-                    // Replace either original exec line or v1 patched block
-                    String v1Block =
-                        "export APT_CONFIG=\"" + prefix + "/etc/apt/apt.conf\"\n" +
-                        "if [ \"$(basename \"$SHELL\")\" = \"bash\" ] && [ -r \"" + prefix + "/etc/profile\" ]; then\n" +
-                        "\texec \"$SHELL\" --noprofile --rcfile \"" + prefix + "/etc/profile\" \"$@\"\n" +
-                        "else\n" +
-                        "\texec \"$SHELL\" \"$@\"\n" +
-                        "fi";
-
-                    if (updated.contains(v1Block)) {
-                        updated = updated.replace(v1Block, newExecBlock);
-                    } else {
-                        updated = updated.replace("exec \"$SHELL\" -l \"$@\"", newExecBlock);
-                    }
-
-                    // Upgrade or add marker comment on line 2 (preserving shebang on line 1)
-                    if (updated.contains("# TERMUX_ULTRA_LOGIN_PATCHED\n")) {
-                        updated = updated.replace("# TERMUX_ULTRA_LOGIN_PATCHED\n", "# TERMUX_ULTRA_LOGIN_PATCHED_V2\n");
-                    } else {
-                        int nl = updated.indexOf('\n');
-                        if (nl > 0) {
-                            updated = updated.substring(0, nl + 1) + "# TERMUX_ULTRA_LOGIN_PATCHED_V2\n" + updated.substring(nl + 1);
-                        }
-                    }
-
-                    if (!updated.equals(content)) {
-                        try (FileOutputStream fos = new FileOutputStream(loginFile)) {
-                            fos.write(updated.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                        }
-                        //noinspection OctalInteger
-                        Os.chmod(loginFile.getAbsolutePath(), 0700);
-                    }
-                }
-            } catch (Exception e) {
-                Logger.logError(LOG_TAG, "Failed to patch bin/login: " + e.getMessage());
-            }
-        }
-
-        // 2) Ensure $PREFIX/etc/apt/apt.conf points apt directories to custom prefix
-        try {
-            File aptConfDir = new File(prefix, "etc/apt");
-            if (aptConfDir.isDirectory() || aptConfDir.mkdirs()) {
-                File aptConf = new File(aptConfDir, "apt.conf");
-                String confText =
-                    "Dir \"" + prefix + "\";\n" +
-                    "Dir::Etc \"etc/apt\";\n" +
-                    "Dir::Etc::SourceList \"sources.list\";\n" +
-                    "Dir::Etc::SourceParts \"sources.list.d\";\n" +
-                    "Dir::Etc::Parts \"apt.conf.d\";\n" +
-                    "Dir::Etc::TrustedParts \"trusted.gpg.d\";\n" +
-                    "Dir::State \"var/lib/apt\";\n" +
-                    "Dir::State::status \"" + prefix + "/var/lib/dpkg/status\";\n" +
-                    "Dir::Cache \"var/cache/apt\";\n" +
-                    "Dir::Log \"var/log/apt\";\n" +
-                    "Dir::Bin::dpkg \"" + prefix + "/bin/dpkg\";\n" +
-                    "DPkg::Options:: \"--admindir=" + prefix + "/var/lib/dpkg\";\n" +
-                    "DPkg::Options:: \"--force-confdef\";\n" +
-                    "DPkg::Options:: \"--force-confold\";\n";
-                try (FileOutputStream fos = new FileOutputStream(aptConf)) {
-                    fos.write(confText.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                }
-            }
+            versionMarker.createNewFile();
+            Logger.logInfo(LOG_TAG, "Installed ultra-proot launcher at " + ultraLogin.getAbsolutePath());
         } catch (Exception e) {
-            Logger.logError(LOG_TAG, "Failed to write apt.conf: " + e.getMessage());
-        }
-    }
-
-    private static void rewritePrefixIfText(File file, boolean allowNonShebang) {
-        try {
-            byte[] header = new byte[Math.min(64, (int) file.length())];
-            int n;
-            try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
-                n = fis.read(header);
-            }
-            if (n < 2) return;
-            if (!allowNonShebang && (header[0] != '#' || header[1] != '!')) return;
-            // Skip ELF binaries or files with null bytes
-            if (n >= 4 && header[0] == 0x7f && header[1] == 'E' && header[2] == 'L' && header[3] == 'F') return;
-            for (int i = 0; i < n; i++) {
-                if (header[i] == 0) return;
-            }
-
-            byte[] allBytes = new byte[(int) file.length()];
-            try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
-                int off = 0;
-                while (off < allBytes.length) {
-                    int r = fis.read(allBytes, off, allBytes.length - off);
-                    if (r <= 0) break;
-                    off += r;
-                }
-            }
-            String content = new String(allBytes, java.nio.charset.StandardCharsets.UTF_8);
-            if (!content.contains("/data/data/com.termux/files/")) return;
-            String updated = content.replace("/data/data/com.termux/files/",
-                "/data/data/" + TermuxConstants.TERMUX_PACKAGE_NAME + "/files/");
-            try (FileOutputStream fos = new FileOutputStream(file)) {
-                fos.write(updated.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            }
-        } catch (Exception ignored) {
-            // Leave file untouched if rewriting fails
+            Logger.logError(LOG_TAG, "Failed to install ultra-proot: " + e.getMessage());
         }
     }
 

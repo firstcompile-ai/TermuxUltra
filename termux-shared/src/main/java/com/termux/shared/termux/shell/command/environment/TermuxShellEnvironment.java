@@ -86,10 +86,9 @@ public class TermuxShellEnvironment extends AndroidShellEnvironment {
                 environment.put(ENV_PATH, TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + ":" + TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/applets");
                 environment.put(ENV_LD_LIBRARY_PATH, TermuxConstants.TERMUX_LIB_PREFIX_DIR_PATH);
             } else {
-                // Set LD_LIBRARY_PATH and APT_CONFIG so bootstrap binaries resolve libs/config under custom applicationId prefix
+                // Termux binaries rely on DT_RUNPATH; ultra-proot maps /data/data/com.termux/files/usr natively
                 environment.put(ENV_PATH, TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH);
-                environment.put(ENV_LD_LIBRARY_PATH, TermuxConstants.TERMUX_LIB_PREFIX_DIR_PATH);
-                environment.put("APT_CONFIG", TermuxConstants.TERMUX_ETC_PREFIX_DIR_PATH + "/apt/apt.conf");
+                environment.remove(ENV_LD_LIBRARY_PATH);
             }
         }
 

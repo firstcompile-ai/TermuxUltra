@@ -585,6 +585,16 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         executionCommand.setShellCommandShellEnvironment = true;
         executionCommand.terminalTranscriptRows = mProperties.getTerminalTranscriptRows();
 
+        // Use isolated ultra-proot launcher for non-failsafe sessions so /data/data/com.termux/files/usr
+        // maps cleanly to Termux Ultra's own private prefix (100% real pkg/apt/dpkg compatibility).
+        if (!executionCommand.isFailsafe && executionCommand.executable == null &&
+            !"com.termux".equals(TermuxConstants.TERMUX_PACKAGE_NAME)) {
+            java.io.File ultraLogin = new java.io.File(TermuxConstants.TERMUX_FILES_DIR_PATH, "ultra-proot/bin/ultra-login");
+            if (ultraLogin.canExecute()) {
+                executionCommand.executable = ultraLogin.getAbsolutePath();
+            }
+        }
+
         if (Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
             Logger.logVerboseExtended(LOG_TAG, executionCommand.toString());
 
