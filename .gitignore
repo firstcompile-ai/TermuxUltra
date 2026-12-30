@@ -1,0 +1,29 @@
+# Gradle
+.gradle/
+build/
+**/build/
+local.properties
+
+# Android Studio / IntelliJ
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing & Secrets
+*.jks
+*.keystore
+keystore.properties
+
+# Prebuilt local outputs / bootstraps
+app/src/main/cpp/bootstrap-*.zip
+app/src/main/jniLibs/
+terminal-emulator/src/main/jniLibs/
+termux-shared/src/main/jniLibs/
+*.apk
+*.aab
+
+# OS / Temp
+.DS_Store
+Thumbs.db
