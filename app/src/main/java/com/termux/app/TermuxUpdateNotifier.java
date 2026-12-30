@@ -24,8 +24,9 @@ import java.net.URL;
 
 /**
  * Silent background release checker for Termux Ultra.
- * Preserves the exact 1:1 Termux UI (no extra drawer buttons or popups) and
+ * Preserves the exact 1:1 Termux UI (no popups, no extra drawer buttons) and
  * only posts a standard Android notification when a newer GitHub Release exists.
+ * Users can update interactively inside the terminal using `ultra-update` ([Y/n]).
  */
 final class TermuxUpdateNotifier {
 
@@ -97,9 +98,12 @@ final class TermuxUpdateNotifier {
                         if (asset == null) continue;
                         String name = asset.optString("name", "");
                         String browserUrl = asset.optString("browser_download_url", "");
-                        if (name.endsWith(".apk") && (name.contains("arm64") || downloadUrl.equals(htmlUrl))) {
-                            if (!browserUrl.isEmpty()) downloadUrl = browserUrl;
-                            if (name.contains("arm64")) break;
+                        if (name.endsWith(".apk") && !browserUrl.isEmpty()) {
+                            if (name.contains("release-signed")) {
+                                downloadUrl = browserUrl;
+                                break;
+                            }
+                            if (downloadUrl.equals(htmlUrl)) downloadUrl = browserUrl;
                         }
                     }
                 }
@@ -164,7 +168,7 @@ final class TermuxUpdateNotifier {
 
         builder.setSmallIcon(R.drawable.ic_service_notification)
             .setContentTitle("Termux Ultra update available (" + tagName + ")")
-            .setContentText("Tap to download latest APK from GitHub Releases")
+            .setContentText("Run `ultra-update` in terminal or tap to download")
             .setContentIntent(pendingIntent)
             .setAutoCancel(true);
 

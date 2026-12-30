@@ -108,6 +108,9 @@ final class TermuxInstaller {
         // Create default ~/.termux/termux.properties with 2-row Extra Keys & swipe-up alternates (only if missing)
         installDefaultTermuxPropertiesIfMissing(activity);
 
+        // Install terminal `ultra-update` CLI tool ([Y/n] prompt just like pkg upgrade)
+        installUltraUpdateCliIfNeeded();
+
         // If prefix directory exists and was extracted with clean proot prefix marker, we're done
         boolean needsCleanProotReinstall = false;
         if (FileUtils.directoryFileExists(TERMUX_PREFIX_DIR_PATH, true)) {
@@ -237,6 +240,9 @@ final class TermuxInstaller {
 
                     // Ensure ultra-proot launcher exists outside $PREFIX
                     installUltraProotIfNeeded(activity);
+
+                    // Install terminal `ultra-update` CLI tool ([Y/n] prompt just like pkg upgrade)
+                    installUltraUpdateCliIfNeeded();
 
                     // Recreate env file since termux prefix was wiped earlier
                     TermuxShellEnvironment.writeEnvironmentToFile(activity);
@@ -389,6 +395,89 @@ final class TermuxInstaller {
                 }
             }
         }.start();
+    }
+
+    private static void installUltraUpdateCliIfNeeded() {
+        if ("com.termux".equals(TermuxConstants.TERMUX_PACKAGE_NAME)) return;
+        File binDir = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH);
+        if (!binDir.isDirectory()) return;
+
+        File versionFile = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".ultra_version");
+        try {
+            File homeDir = new File(TermuxConstants.TERMUX_HOME_DIR_PATH);
+            if (!homeDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                homeDir.mkdirs();
+            }
+            try (FileOutputStream fos = new FileOutputStream(versionFile)) {
+                fos.write(com.termux.BuildConfig.VERSION_NAME.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+        } catch (Exception ignored) {}
+
+        File scriptFile = new File(binDir, "ultra-update");
+        String cli =
+            "#!/data/data/com.termux/files/usr/bin/bash\n" +
+            "set -e\n" +
+            "API_URL=\"https://api.github.com/repos/firstcompile-ai/TermuxUltra/releases/latest\"\n" +
+            "CUR_VER=\"$(cat \"$HOME/.ultra_version\" 2>/dev/null || echo '0.0.0')\"\n" +
+            "echo \"Checking for Termux Ultra updates...\"\n" +
+            "RESP=\"$(curl -fsSL -H 'Accept: application/vnd.github+json' \"$API_URL\")\" || {\n" +
+            "  echo \"Err: Failed to reach GitHub Releases API.\"\n" +
+            "  exit 1\n" +
+            "}\n" +
+            "TAG=\"$(printf '%s' \"$RESP\" | grep -oE '\"tag_name\"[[:space:]]*:[[:space:]]*\"[^\"]+\"' | head -n 1 | sed 's/.*\"\\([^\"]*\\)\"$/\\1/')\"\n" +
+            "APK_URL=\"$(printf '%s' \"$RESP\" | grep -oE '\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*release-signed\\.apk\"' | head -n 1 | sed 's/.*\"\\([^\"]*\\)\"$/\\1/')\"\n" +
+            "if [ -z \"$APK_URL\" ]; then\n" +
+            "  APK_URL=\"$(printf '%s' \"$RESP\" | grep -oE '\"browser_download_url\"[[:space:]]*:[[:space:]]*\"[^\"]*\\.apk\"' | head -n 1 | sed 's/.*\"\\([^\"]*\\)\"$/\\1/')\"\n" +
+            "fi\n" +
+            "SIZE=\"$(printf '%s' \"$RESP\" | grep -B 6 'release-signed\\.apk' | grep -oE '\"size\"[[:space:]]*:[[:space:]]*[0-9]+' | tail -n 1 | grep -oE '[0-9]+')\"\n" +
+            "if [ -z \"$TAG\" ]; then\n" +
+            "  echo \"Err: Could not parse latest release info.\"\n" +
+            "  exit 1\n" +
+            "fi\n" +
+            "LATEST=\"${TAG#v}\"\n" +
+            "echo \"Installed: v$CUR_VER\"\n" +
+            "echo \"Latest:    $TAG\"\n" +
+            "if [ \"$LATEST\" = \"$CUR_VER\" ]; then\n" +
+            "  echo \"Termux Ultra is already the newest version (v$CUR_VER).\"\n" +
+            "  exit 0\n" +
+            "fi\n" +
+            "if [ -z \"$APK_URL\" ]; then\n" +
+            "  echo \"Err: No APK asset found in $TAG.\"\n" +
+            "  exit 1\n" +
+            "fi\n" +
+            "if [ -n \"$SIZE\" ] && [ \"$SIZE\" -gt 0 ] 2>/dev/null; then\n" +
+            "  MB=\"$((SIZE / 1048576))\"\n" +
+            "  echo \"After this operation, ${MB} MB APK will be downloaded.\"\n" +
+            "fi\n" +
+            "printf \"Do you want to continue? [Y/n] \"\n" +
+            "read -r ANS\n" +
+            "case \"$ANS\" in\n" +
+            "  ''|y|Y|yes|YES) ;;\n" +
+            "  *) echo \"Abort.\"; exit 0 ;;\n" +
+            "esac\n" +
+            "OUT_DIR=\"/storage/emulated/0/Termux Ultra\"\n" +
+            "if [ ! -d \"$OUT_DIR\" ]; then mkdir -p \"$OUT_DIR\" 2>/dev/null || OUT_DIR=\"$HOME/downloads\"; fi\n" +
+            "mkdir -p \"$OUT_DIR\"\n" +
+            "OUT_APK=\"$OUT_DIR/TermuxUltra-$TAG-release-signed.apk\"\n" +
+            "echo \"Get:1 $APK_URL\"\n" +
+            "curl -fL --progress-bar \"$APK_URL\" -o \"$OUT_APK\"\n" +
+            "echo \"Saved to: $OUT_APK\"\n" +
+            "if command -v termux-open >/dev/null 2>&1; then\n" +
+            "  termux-open \"$OUT_APK\" || true\n" +
+            "else\n" +
+            "  echo \"Open your File Manager and tap the APK to install.\"\n" +
+            "fi\n";
+
+        try {
+            try (FileOutputStream fos = new FileOutputStream(scriptFile)) {
+                fos.write(cli.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            //noinspection OctalInteger
+            Os.chmod(scriptFile.getAbsolutePath(), 0700);
+        } catch (Exception e) {
+            Logger.logError(LOG_TAG, "Failed to install ultra-update CLI: " + e.getMessage());
+        }
     }
 
     private static void installDefaultTermuxPropertiesIfMissing(Context activity) {
