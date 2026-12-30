@@ -106,7 +106,7 @@ final class TermuxInstaller {
         installUltraProotIfNeeded(activity);
 
         // Create default ~/.termux/termux.properties with 2-row Extra Keys & swipe-up alternates (only if missing)
-        installDefaultTermuxPropertiesIfMissing();
+        installDefaultTermuxPropertiesIfMissing(activity);
 
         // If prefix directory exists and was extracted with clean proot prefix marker, we're done
         boolean needsCleanProotReinstall = false;
@@ -391,34 +391,49 @@ final class TermuxInstaller {
         }.start();
     }
 
-    private static void installDefaultTermuxPropertiesIfMissing() {
+    private static void installDefaultTermuxPropertiesIfMissing(Context activity) {
         try {
             File termuxDir = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".termux");
             File propFile = new File(termuxDir, "termux.properties");
             File xdgPropFile = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".config/termux/termux.properties");
-            if (propFile.exists() || xdgPropFile.exists()) return;
-
-            if (!termuxDir.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                termuxDir.mkdirs();
-            }
+            if (xdgPropFile.exists()) return;
 
             String defaults =
-                "# Termux Ultra default configuration\n" +
+                "# Termux Ultra default configuration (v2)\n" +
                 "# Edit freely — your changes are preserved across updates.\n\n" +
                 "extra-keys = [ \\\n" +
-                "  ['ESC',{key:'/',popup:'\\\\'},{key:'-',popup:'_'},'HOME','UP','END','PGUP'], \\\n" +
-                "  ['TAB','CTRL','ALT','LEFT','DOWN','RIGHT','PGDN'] \\\n" +
+                "  ['DRAWER','ESC',{key:'/',popup:'\\\\'},{key:'-',popup:'_'},'HOME','UP','END','PGUP'], \\\n" +
+                "  ['KEYBOARD','TAB','CTRL','ALT','LEFT','DOWN','RIGHT','PGDN'] \\\n" +
                 "]\n\n" +
                 "use-black-ui = true\n" +
                 "bell-character = ignore\n" +
                 "terminal-cursor-blink-rate = 600\n" +
                 "enforce-char-based-input = true\n";
 
+            if (propFile.exists()) {
+                // Only auto-upgrade the untouched v1.0.6 auto-generated default file (preserve any user edits)
+                byte[] bytes = new byte[(int) Math.min(propFile.length(), 4096)];
+                try (java.io.FileInputStream fis = new java.io.FileInputStream(propFile)) {
+                    int n = fis.read(bytes);
+                    if (n <= 0) return;
+                    String existing = new String(bytes, 0, n, java.nio.charset.StandardCharsets.UTF_8);
+                    if (!existing.startsWith("# Termux Ultra default configuration\n") || existing.contains("DRAWER")) {
+                        return;
+                    }
+                }
+            }
+
+            if (!termuxDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                termuxDir.mkdirs();
+            }
+
             try (FileOutputStream fos = new FileOutputStream(propFile)) {
                 fos.write(defaults.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
-            Logger.logInfo(LOG_TAG, "Created default " + propFile.getAbsolutePath());
+            // Immediately reload properties & Extra Keys view so DRAWER/KEYBOARD show on first launch
+            TermuxActivity.updateTermuxActivityStyling(activity, false);
+            Logger.logInfo(LOG_TAG, "Wrote default " + propFile.getAbsolutePath());
         } catch (Exception e) {
             Logger.logError(LOG_TAG, "Failed to create default termux.properties: " + e.getMessage());
         }
