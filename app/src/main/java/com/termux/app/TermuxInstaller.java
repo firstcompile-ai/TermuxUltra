@@ -390,7 +390,14 @@ final class TermuxInstaller {
         if ("com.termux".equals(TermuxConstants.TERMUX_PACKAGE_NAME)) return;
         String prefix = TermuxConstants.TERMUX_PREFIX_DIR_PATH;
 
-        // 1) Patch $PREFIX/bin/login to avoid hardcoded dpkg config error and bash -l /data/data/com.termux/files/usr/etc/profile error
+        // 0) Remove second-stage fallback script that invokes hardcoded com.termux dpkg path
+        File fallbackScript = new File(prefix, "etc/profile.d/01-termux-bootstrap-second-stage-fallback.sh");
+        if (fallbackScript.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            fallbackScript.delete();
+        }
+
+        // 1) Patch $PREFIX/bin/login to avoid hardcoded dpkg config, /etc/profile, and /etc/bash.bashrc Permission denied errors
         File loginFile = new File(prefix, "bin/login");
         if (loginFile.isFile()) {
             try {
@@ -404,11 +411,9 @@ final class TermuxInstaller {
                     }
                 }
                 String content = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
-                String updated = content;
 
-                // Ensure custom prefix path and APT_CONFIG are exported
-                if (!updated.contains("TERMUX_ULTRA_LOGIN_PATCHED")) {
-                    updated = updated.replace("/data/data/com.termux/files/",
+                if (!content.contains("TERMUX_ULTRA_LOGIN_PATCHED_V2")) {
+                    String updated = content.replace("/data/data/com.termux/files/",
                         "/data/data/" + TermuxConstants.TERMUX_PACKAGE_NAME + "/files/");
 
                     // Replace dpkg --compare-versions check (triggers hardcoded dpkg.cfg.d Permission denied)
@@ -417,21 +422,42 @@ final class TermuxInstaller {
                         "[ -n \"$(command -v dpkg)\" ]"
                     );
 
-                    // Launch bash with --noprofile --rcfile "$PREFIX/etc/profile" instead of -l
-                    updated = updated.replace(
-                        "exec \"$SHELL\" -l \"$@\"",
+                    // Build clean bash --noprofile --norc exec block with one-shot PROMPT_COMMAND sourcing $PREFIX/etc/profile
+                    String newExecBlock =
+                        "export APT_CONFIG=\"" + prefix + "/etc/apt/apt.conf\"\n" +
+                        "if [ \"$(basename \"$SHELL\")\" = \"bash\" ] && [ -r \"" + prefix + "/etc/profile\" ]; then\n" +
+                        "\tif [ $# = 0 ]; then\n" +
+                        "\t\texport TERMUX_ULTRA_INIT=1\n" +
+                        "\t\texport PROMPT_COMMAND='if [ -n \"${TERMUX_ULTRA_INIT-}\" ]; then unset TERMUX_ULTRA_INIT; unset PROMPT_COMMAND; [ -r \"" + prefix + "/etc/profile\" ] && . \"" + prefix + "/etc/profile\"; fi'\n" +
+                        "\tfi\n" +
+                        "\texec \"$SHELL\" --noprofile --norc \"$@\"\n" +
+                        "else\n" +
+                        "\texec \"$SHELL\" \"$@\"\n" +
+                        "fi";
+
+                    // Replace either original exec line or v1 patched block
+                    String v1Block =
                         "export APT_CONFIG=\"" + prefix + "/etc/apt/apt.conf\"\n" +
                         "if [ \"$(basename \"$SHELL\")\" = \"bash\" ] && [ -r \"" + prefix + "/etc/profile\" ]; then\n" +
                         "\texec \"$SHELL\" --noprofile --rcfile \"" + prefix + "/etc/profile\" \"$@\"\n" +
                         "else\n" +
                         "\texec \"$SHELL\" \"$@\"\n" +
-                        "fi"
-                    );
+                        "fi";
 
-                    // Add marker comment on second line (preserving shebang on line 1)
-                    int nl = updated.indexOf('\n');
-                    if (nl > 0) {
-                        updated = updated.substring(0, nl + 1) + "# TERMUX_ULTRA_LOGIN_PATCHED\n" + updated.substring(nl + 1);
+                    if (updated.contains(v1Block)) {
+                        updated = updated.replace(v1Block, newExecBlock);
+                    } else {
+                        updated = updated.replace("exec \"$SHELL\" -l \"$@\"", newExecBlock);
+                    }
+
+                    // Upgrade or add marker comment on line 2 (preserving shebang on line 1)
+                    if (updated.contains("# TERMUX_ULTRA_LOGIN_PATCHED\n")) {
+                        updated = updated.replace("# TERMUX_ULTRA_LOGIN_PATCHED\n", "# TERMUX_ULTRA_LOGIN_PATCHED_V2\n");
+                    } else {
+                        int nl = updated.indexOf('\n');
+                        if (nl > 0) {
+                            updated = updated.substring(0, nl + 1) + "# TERMUX_ULTRA_LOGIN_PATCHED_V2\n" + updated.substring(nl + 1);
+                        }
                     }
 
                     if (!updated.equals(content)) {
