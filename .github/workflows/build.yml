@@ -69,7 +69,7 @@ jobs:
           sha256sum dist/*.apk > dist/sha256sums.txt
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: TermuxUltra-debug-signed
           path: dist/*
