@@ -28,4 +28,9 @@ public class TermuxTerminalSessionServiceClient extends TermuxTerminalSessionCli
             termuxSession.getExecutionCommand().mPid = pid;
     }
 
+    @Override
+    public void onTextChanged(@NonNull TerminalSession changedSession) {
+        com.termux.app.FloatingTerminalService.notifyTextChanged(changedSession);
+    }
+
 }

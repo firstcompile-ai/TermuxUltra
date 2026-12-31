@@ -188,6 +188,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private static final int CONTEXT_MENU_HELP_ID = 7;
     private static final int CONTEXT_MENU_SETTINGS_ID = 8;
     private static final int CONTEXT_MENU_REPORT_ID = 9;
+    private static final int CONTEXT_MENU_FLOAT_WINDOW_ID = 12;
 
     private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT = "terminal_toolbar_text_input";
     private static final String ARG_ACTIVITY_RECREATED = "activity_recreated";
@@ -327,6 +328,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         Logger.logVerbose(LOG_TAG, "onResume");
 
         if (mIsInvalidState) return;
+
+        // Close floating overlay when returning to full-screen Termux Ultra
+        FloatingTerminalService.stopIfRunning(this);
 
         if (mTermuxTerminalSessionActivityClient != null)
             mTermuxTerminalSessionActivityClient.onResume();
@@ -587,6 +591,40 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         settingsButton.setOnClickListener(v -> {
             ActivityUtils.startActivity(this, new Intent(this, SettingsActivity.class));
         });
+
+        ImageButton floatButton = findViewById(R.id.float_window_button);
+        if (floatButton != null) {
+            floatButton.setOnClickListener(v -> launchFloatingTerminal());
+        }
+    }
+
+    /** Launch draggable, resizable floating mini-terminal overlay attached to the active session. */
+    private void launchFloatingTerminal() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
+            !android.provider.Settings.canDrawOverlays(this)) {
+            showToast("Allow 'Display over other apps' for floating terminal", true);
+            try {
+                Intent permIntent = new Intent(
+                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())
+                );
+                startActivity(permIntent);
+            } catch (Exception e) {
+                Logger.logError(LOG_TAG, "Could not open overlay settings: " + e.getMessage());
+            }
+            return;
+        }
+
+        TerminalSession currentSession = getCurrentSession();
+        if (currentSession == null) {
+            showToast("No active terminal session", false);
+            return;
+        }
+
+        getDrawer().closeDrawers();
+        FloatingTerminalService.setTargetSession(currentSession);
+        startService(new Intent(this, FloatingTerminalService.class));
+        moveTaskToBack(true);
     }
 
     private void setNewSessionButtonView() {
@@ -663,6 +701,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         menu.add(Menu.NONE, CONTEXT_MENU_RESET_TERMINAL_ID, Menu.NONE, R.string.action_reset_terminal);
         menu.add(Menu.NONE, CONTEXT_MENU_KILL_PROCESS_ID, Menu.NONE, getResources().getString(R.string.action_kill_process, getCurrentSession().getPid())).setEnabled(currentSession.isRunning());
         menu.add(Menu.NONE, CONTEXT_MENU_STYLING_ID, Menu.NONE, R.string.action_style_terminal);
+        menu.add(Menu.NONE, CONTEXT_MENU_FLOAT_WINDOW_ID, Menu.NONE, "Float window");
         menu.add(Menu.NONE, CONTEXT_MENU_TOGGLE_KEEP_SCREEN_ON, Menu.NONE, R.string.action_toggle_keep_screen_on).setCheckable(true).setChecked(mPreferences.shouldKeepScreenOn());
         menu.add(Menu.NONE, CONTEXT_MENU_HELP_ID, Menu.NONE, R.string.action_open_help);
         menu.add(Menu.NONE, CONTEXT_MENU_SETTINGS_ID, Menu.NONE, R.string.action_open_settings);
@@ -704,6 +743,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 return true;
             case CONTEXT_MENU_STYLING_ID:
                 showStylingDialog();
+                return true;
+            case CONTEXT_MENU_FLOAT_WINDOW_ID:
+                launchFloatingTerminal();
                 return true;
             case CONTEXT_MENU_TOGGLE_KEEP_SCREEN_ON:
                 toggleKeepScreenOn();
