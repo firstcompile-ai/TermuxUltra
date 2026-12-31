@@ -586,7 +586,7 @@ final class TermuxInstaller {
         File prootDir = new File(baseDir, "ultra-proot");
         File ultraLogin = new File(prootDir, "bin/ultra-login");
         File prootBin = new File(prootDir, "bin/proot");
-        File versionMarker = new File(prootDir, ".version_v3");
+        File versionMarker = new File(prootDir, ".version_v4");
 
         if (versionMarker.isFile() && prootBin.canExecute() && ultraLogin.canExecute()) {
             return;
@@ -656,6 +656,7 @@ final class TermuxInstaller {
                 "  if [ \"$arg\" = \"com.termux\" ]; then\n" +
                 "    ARGS+=(\"$PKG\")\n" +
                 "  else\n" +
+                "    arg=\"${arg/#com.termux\\//$PKG/}\"\n" +
                 "    arg=\"${arg//com.termux.app./$PKG.app.}\"\n" +
                 "    arg=\"${arg//com.termux.service_/$PKG.service_}\"\n" +
                 "    arg=\"${arg//com.termux.execute./$PKG.execute.}\"\n" +
@@ -672,6 +673,24 @@ final class TermuxInstaller {
             }
             //noinspection OctalInteger
             Os.chmod(amShim.getAbsolutePath(), 0700);
+
+            // Write xdg-open shim so agy, gh auth, npm, python webbrowser open browser links reliably
+            File xdgShim = new File(shimsDir, "xdg-open");
+            String xdgShimScript =
+                "#!/data/data/com.termux/files/usr/bin/sh\n" +
+                "if [ $# -ge 1 ]; then\n" +
+                "  case \"$1\" in\n" +
+                "    http://*|https://*)\n" +
+                "      exec /data/data/com.termux/files/usr/bin/termux-open-url \"$@\"\n" +
+                "      ;;\n" +
+                "  esac\n" +
+                "fi\n" +
+                "exec /data/data/com.termux/files/usr/bin/termux-open \"$@\"\n";
+            try (FileOutputStream fos = new FileOutputStream(xdgShim)) {
+                fos.write(xdgShimScript.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            //noinspection OctalInteger
+            Os.chmod(xdgShim.getAbsolutePath(), 0700);
 
             String script =
                 "#!/system/bin/sh\n" +
@@ -701,6 +720,7 @@ final class TermuxInstaller {
                 "        PREFIX=\"/data/data/com.termux/files/usr\" \\\n" +
                 "        TMPDIR=\"/data/data/com.termux/files/usr/tmp\" \\\n" +
                 "        PATH=\"$PROOT_DIR/shims:/data/data/com.termux/files/usr/bin\" \\\n" +
+                "        BROWSER=\"$PROOT_DIR/shims/xdg-open\" \\\n" +
                 "        TERMUX_VERSION=\"0.118.0\" \\\n" +
                 "        TERMUX_MAIN_PACKAGE_FORMAT=\"debian\" \\\n" +
                 "        TERMUX_APP_PACKAGE_MANAGER=\"apt\" \\\n" +
