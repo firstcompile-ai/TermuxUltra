@@ -586,7 +586,7 @@ final class TermuxInstaller {
         File prootDir = new File(baseDir, "ultra-proot");
         File ultraLogin = new File(prootDir, "bin/ultra-login");
         File prootBin = new File(prootDir, "bin/proot");
-        File versionMarker = new File(prootDir, ".version_v2");
+        File versionMarker = new File(prootDir, ".version_v3");
 
         if (versionMarker.isFile() && prootBin.canExecute() && ultraLogin.canExecute()) {
             return;
@@ -621,10 +621,57 @@ final class TermuxInstaller {
                 binDir.mkdirs();
             }
 
+            // Create shims dir (prepended to PATH inside ultra-login so pkg upgrade never overwrites)
+            File shimsDir = new File(prootDir, "shims");
+            if (!shimsDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                shimsDir.mkdirs();
+            }
+
+            String pkgName = TermuxConstants.TERMUX_PACKAGE_NAME;
             String realAppDir = TermuxConstants.TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR_PATH;
             String realBase = TermuxConstants.TERMUX_FILES_DIR_PATH;
             String realPrefix = TermuxConstants.TERMUX_PREFIX_DIR_PATH;
             String realHome = TermuxConstants.TERMUX_HOME_DIR_PATH;
+
+            // Symlink files/apps/com.termux -> files/apps/<pkgName> so termux-am-socket hits Termux Ultra's live TermuxAmSocketServer
+            try {
+                File appsDir = new File(realBase, "apps");
+                File pkgAppDir = new File(appsDir, pkgName);
+                File aliasDir = new File(appsDir, "com.termux");
+                if (pkgAppDir.exists() && !aliasDir.exists()) {
+                    Os.symlink(pkgAppDir.getAbsolutePath(), aliasDir.getAbsolutePath());
+                }
+            } catch (Exception e) {
+                Logger.logWarn(LOG_TAG, "Could not create am socket alias symlink: " + e.getMessage());
+            }
+
+            // Write am shim that rewrites com.termux actions/package -> com.termuxultra.free and routes via TermuxAmSocketServer
+            File amShim = new File(shimsDir, "am");
+            String amShimScript =
+                "#!/data/data/com.termux/files/usr/bin/bash\n" +
+                "PKG=\"" + pkgName + "\"\n" +
+                "ARGS=()\n" +
+                "for arg in \"$@\"; do\n" +
+                "  if [ \"$arg\" = \"com.termux\" ]; then\n" +
+                "    ARGS+=(\"$PKG\")\n" +
+                "  else\n" +
+                "    arg=\"${arg//com.termux.app./$PKG.app.}\"\n" +
+                "    arg=\"${arg//com.termux.service_/$PKG.service_}\"\n" +
+                "    arg=\"${arg//com.termux.execute./$PKG.execute.}\"\n" +
+                "    arg=\"${arg//com.termux.permission./$PKG.permission.}\"\n" +
+                "    ARGS+=(\"$arg\")\n" +
+                "  fi\n" +
+                "done\n" +
+                "if [ -x /data/data/com.termux/files/usr/bin/termux-am ] && [ \"${TERMUX_APP__AM_SOCKET_SERVER_ENABLED-}\" != \"false\" ]; then\n" +
+                "  exec /data/data/com.termux/files/usr/bin/termux-am \"${ARGS[@]}\"\n" +
+                "fi\n" +
+                "exec /data/data/com.termux/files/usr/bin/am \"${ARGS[@]}\"\n";
+            try (FileOutputStream fos = new FileOutputStream(amShim)) {
+                fos.write(amShimScript.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            //noinspection OctalInteger
+            Os.chmod(amShim.getAbsolutePath(), 0700);
 
             String script =
                 "#!/system/bin/sh\n" +
@@ -635,6 +682,9 @@ final class TermuxInstaller {
                 "PROOT_DIR=\"" + prootDir.getAbsolutePath() + "\"\n" +
                 "if [ -x \"$PROOT_DIR/bin/proot\" ] && [ -d \"$REAL_PREFIX/bin\" ] && [ -z \"${TERMUX_ULTRA_PROOT-}\" ]; then\n" +
                 "  mkdir -p \"$REAL_PREFIX/tmp\" \"$REAL_HOME\" 2>/dev/null\n" +
+                "  if [ -d \"$REAL_BASE/apps/" + pkgName + "\" ] && [ ! -e \"$REAL_BASE/apps/com.termux\" ]; then\n" +
+                "    ln -s \"$REAL_BASE/apps/" + pkgName + "\" \"$REAL_BASE/apps/com.termux\" 2>/dev/null || true\n" +
+                "  fi\n" +
                 "  unset LD_PRELOAD\n" +
                 "  exec /system/bin/env \\\n" +
                 "    LD_LIBRARY_PATH=\"$PROOT_DIR/lib\" \\\n" +
@@ -650,7 +700,7 @@ final class TermuxInstaller {
                 "        HOME=\"/data/data/com.termux/files/home\" \\\n" +
                 "        PREFIX=\"/data/data/com.termux/files/usr\" \\\n" +
                 "        TMPDIR=\"/data/data/com.termux/files/usr/tmp\" \\\n" +
-                "        PATH=\"/data/data/com.termux/files/usr/bin\" \\\n" +
+                "        PATH=\"$PROOT_DIR/shims:/data/data/com.termux/files/usr/bin\" \\\n" +
                 "        TERMUX_VERSION=\"0.118.0\" \\\n" +
                 "        TERMUX_MAIN_PACKAGE_FORMAT=\"debian\" \\\n" +
                 "        TERMUX_APP_PACKAGE_MANAGER=\"apt\" \\\n" +
