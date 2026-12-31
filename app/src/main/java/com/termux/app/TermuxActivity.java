@@ -281,6 +281,21 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         // Silently check GitHub Releases for a newer Termux Ultra APK (notification only, no extra UI)
         TermuxUpdateNotifier.checkInBackground(this);
+
+        // Prompt once for battery optimization exemption so HyperOS/Android does not throttle CLI sockets
+        maybeRequestBatteryOptimizationOnce();
+    }
+
+    private void maybeRequestBatteryOptimizationOnce() {
+        try {
+            if (PermissionUtils.checkIfBatteryOptimizationsDisabled(this)) return;
+            android.content.SharedPreferences prefs = getSharedPreferences("termux_ultra_prefs", MODE_PRIVATE);
+            if (prefs.getBoolean("battery_opt_prompted_v1", false)) return;
+            prefs.edit().putBoolean("battery_opt_prompted_v1", true).apply();
+            PermissionUtils.requestDisableBatteryOptimizations(this);
+        } catch (Exception e) {
+            Logger.logWarn(LOG_TAG, "Could not request battery optimization exemption: " + e.getMessage());
+        }
     }
 
     @Override

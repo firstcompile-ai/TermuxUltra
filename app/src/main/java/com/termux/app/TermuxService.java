@@ -316,11 +316,18 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
         // http://tools.android.com/tech-docs/lint-in-studio-2-3#TOC-WifiManager-Leak
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        mWifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, TermuxConstants.TERMUX_APP_NAME.toLowerCase());
+        int wifiLockMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+        mWifiLock = wm.createWifiLock(wifiLockMode, TermuxConstants.TERMUX_APP_NAME.toLowerCase());
         mWifiLock.acquire();
 
         if (!PermissionUtils.checkIfBatteryOptimizationsDisabled(this)) {
-            PermissionUtils.requestDisableBatteryOptimizations(this);
+            try {
+                PermissionUtils.requestDisableBatteryOptimizations(this);
+            } catch (Exception e) {
+                Logger.logWarn(LOG_TAG, "Battery optimization prompt skipped from service: " + e.getMessage());
+            }
         }
 
         updateNotification();

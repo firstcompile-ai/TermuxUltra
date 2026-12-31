@@ -92,6 +92,16 @@ public class TermuxShellEnvironment extends AndroidShellEnvironment {
             }
         }
 
+        // Ensure Go/TLS CLI networking uses valid DNS resolver and CA bundle paths on Android
+        String certPath = TermuxConstants.TERMUX_ETC_PREFIX_DIR_PATH + "/tls/cert.pem";
+        if (!environment.containsKey("GODEBUG")) {
+            environment.put("GODEBUG", "netdns=go");
+        }
+        environment.put("SSL_CERT_FILE", certPath);
+        environment.put("CURL_CA_BUNDLE", certPath);
+        environment.put("REQUESTS_CA_BUNDLE", certPath);
+        environment.put("NODE_EXTRA_CA_CERTS", certPath);
+
         return environment;
     }
 

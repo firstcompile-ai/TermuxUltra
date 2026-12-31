@@ -102,8 +102,15 @@ final class TermuxInstaller {
             return;
         }
 
+        // Always sync active Android DNS servers to $PREFIX/etc/resolv.conf and register network listener
+        TermuxNetworkHelper.syncResolvConf(activity);
+        TermuxNetworkHelper.registerNetworkCallback(activity);
+
         // Always ensure bundled ultra-proot launcher is installed outside $PREFIX (survives pkg upgrade)
         installUltraProotIfNeeded(activity);
+
+        // Ensure Go/TLS shell profile helper exists
+        installNetworkProfileIfNeeded();
 
         // Create default ~/.termux/termux.properties with 2-row Extra Keys & swipe-up alternates (only if missing)
         installDefaultTermuxPropertiesIfMissing(activity);
@@ -240,6 +247,10 @@ final class TermuxInstaller {
                     try {
                         new File(TERMUX_PREFIX_DIR, ".ultra_proot_prefix_v1").createNewFile();
                     } catch (Exception ignored) {}
+
+                    // Sync active DNS servers and install Go/TLS profile helper after fresh bootstrap extraction
+                    TermuxNetworkHelper.syncResolvConf(activity);
+                    installNetworkProfileIfNeeded();
 
                     // Ensure ultra-proot launcher exists outside $PREFIX
                     installUltraProotIfNeeded(activity);
@@ -580,13 +591,40 @@ final class TermuxInstaller {
         }
     }
 
+    private static void installNetworkProfileIfNeeded() {
+        if ("com.termux".equals(TermuxConstants.TERMUX_PACKAGE_NAME)) return;
+        try {
+            File profileD = new File(TermuxConstants.TERMUX_ETC_PREFIX_DIR_PATH, "profile.d");
+            if (!profileD.exists() && !profileD.mkdirs()) return;
+
+            File netProfile = new File(profileD, "ultra-net.sh");
+            String content =
+                "# Termux Ultra Go/TLS networking defaults\n" +
+                ": \"${GODEBUG:=netdns=go}\"\n" +
+                "export GODEBUG\n" +
+                "if [ -r \"${PREFIX:-/data/data/com.termux/files/usr}/etc/tls/cert.pem\" ]; then\n" +
+                "  export SSL_CERT_FILE=\"${SSL_CERT_FILE:-${PREFIX:-/data/data/com.termux/files/usr}/etc/tls/cert.pem}\"\n" +
+                "  export CURL_CA_BUNDLE=\"${CURL_CA_BUNDLE:-$SSL_CERT_FILE}\"\n" +
+                "  export REQUESTS_CA_BUNDLE=\"${REQUESTS_CA_BUNDLE:-$SSL_CERT_FILE}\"\n" +
+                "  export NODE_EXTRA_CA_CERTS=\"${NODE_EXTRA_CA_CERTS:-$SSL_CERT_FILE}\"\n" +
+                "fi\n";
+            try (FileOutputStream fos = new FileOutputStream(netProfile)) {
+                fos.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            //noinspection OctalInteger
+            Os.chmod(netProfile.getAbsolutePath(), 0644);
+        } catch (Exception e) {
+            Logger.logWarn(LOG_TAG, "Failed to write ultra-net.sh: " + e.getMessage());
+        }
+    }
+
     private static void installUltraProotIfNeeded(Context context) {
         if ("com.termux".equals(TermuxConstants.TERMUX_PACKAGE_NAME)) return;
         File baseDir = new File(TermuxConstants.TERMUX_FILES_DIR_PATH);
         File prootDir = new File(baseDir, "ultra-proot");
         File ultraLogin = new File(prootDir, "bin/ultra-login");
         File prootBin = new File(prootDir, "bin/proot");
-        File versionMarker = new File(prootDir, ".version_v4");
+        File versionMarker = new File(prootDir, ".version_v5");
 
         if (versionMarker.isFile() && prootBin.canExecute() && ultraLogin.canExecute()) {
             return;
@@ -692,6 +730,32 @@ final class TermuxInstaller {
             //noinspection OctalInteger
             Os.chmod(xdgShim.getAbsolutePath(), 0700);
 
+            // Write ultra-netcheck diagnostic CLI helper
+            File netcheckShim = new File(shimsDir, "ultra-netcheck");
+            String netcheckScript =
+                "#!/data/data/com.termux/files/usr/bin/bash\n" +
+                "HOST=\"${1:-daily-cloudcode-pa.googleapis.com}\"\n" +
+                "URL=\"https://$HOST\"\n" +
+                "echo \"=== Termux Ultra Network Diagnostics ===\"\n" +
+                "echo \"--- /etc/resolv.conf ---\"\n" +
+                "cat /etc/resolv.conf 2>&1 || echo \"MISSING\"\n" +
+                "echo \"--- TLS CA Bundle ---\"\n" +
+                "echo \"SSL_CERT_FILE=${SSL_CERT_FILE:-unset}\"\n" +
+                "ls -lh \"${SSL_CERT_FILE:-/data/data/com.termux/files/usr/etc/tls/cert.pem}\" 2>&1 || true\n" +
+                "echo \"--- Go / Proxy Env ---\"\n" +
+                "echo \"GODEBUG=${GODEBUG:-unset}\"\n" +
+                "env | grep -iE '^(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy)=' || echo \"No proxy vars set (clean)\"\n" +
+                "echo \"--- HTTPS Reachability ($URL) ---\"\n" +
+                "curl -4 -sSI --max-time 6 -o /dev/null -w \"IPv4: HTTP=%{http_code} dns=%{time_namelookup}s connect=%{time_connect}s tls=%{time_appconnect}s total=%{time_total}s\\n\" \"$URL\" || echo \"IPv4: FAILED\"\n" +
+                "curl -6 -sSI --max-time 6 -o /dev/null -w \"IPv6: HTTP=%{http_code} dns=%{time_namelookup}s connect=%{time_connect}s tls=%{time_appconnect}s total=%{time_total}s\\n\" \"$URL\" || echo \"IPv6: FAILED\"\n" +
+                "curl --http1.1 -sSI --max-time 6 -o /dev/null -w \"HTTP/1.1: HTTP=%{http_code} total=%{time_total}s\\n\" \"$URL\" || echo \"HTTP/1.1: FAILED\"\n" +
+                "curl --http2 -sSI --max-time 6 -o /dev/null -w \"HTTP/2:   HTTP=%{http_code} total=%{time_total}s\\n\" \"$URL\" || echo \"HTTP/2: FAILED (try: export GODEBUG=netdns=go,http2client=0)\"\n";
+            try (FileOutputStream fos = new FileOutputStream(netcheckShim)) {
+                fos.write(netcheckScript.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            //noinspection OctalInteger
+            Os.chmod(netcheckShim.getAbsolutePath(), 0700);
+
             String script =
                 "#!/system/bin/sh\n" +
                 "REAL_APP_DIR=\"" + realAppDir + "\"\n" +
@@ -700,7 +764,15 @@ final class TermuxInstaller {
                 "REAL_HOME=\"" + realHome + "\"\n" +
                 "PROOT_DIR=\"" + prootDir.getAbsolutePath() + "\"\n" +
                 "if [ -x \"$PROOT_DIR/bin/proot\" ] && [ -d \"$REAL_PREFIX/bin\" ] && [ -z \"${TERMUX_ULTRA_PROOT-}\" ]; then\n" +
-                "  mkdir -p \"$REAL_PREFIX/tmp\" \"$REAL_HOME\" 2>/dev/null\n" +
+                "  mkdir -p \"$REAL_PREFIX/tmp\" \"$REAL_HOME\" \"$REAL_PREFIX/etc\" 2>/dev/null\n" +
+                "  if [ ! -s \"$REAL_PREFIX/etc/resolv.conf\" ]; then\n" +
+                "    printf 'options timeout:2 attempts:2\\nnameserver 8.8.8.8\\nnameserver 1.1.1.1\\nnameserver 8.8.4.4\\n' > \"$REAL_PREFIX/etc/resolv.conf\"\n" +
+                "    chmod 644 \"$REAL_PREFIX/etc/resolv.conf\" 2>/dev/null || true\n" +
+                "  fi\n" +
+                "  if [ ! -s \"$REAL_PREFIX/etc/hosts\" ]; then\n" +
+                "    printf '127.0.0.1 localhost\\n::1 ip6-localhost\\n' > \"$REAL_PREFIX/etc/hosts\"\n" +
+                "    chmod 644 \"$REAL_PREFIX/etc/hosts\" 2>/dev/null || true\n" +
+                "  fi\n" +
                 "  if [ -d \"$REAL_BASE/apps/" + pkgName + "\" ] && [ ! -e \"$REAL_BASE/apps/com.termux\" ]; then\n" +
                 "    ln -s \"$REAL_BASE/apps/" + pkgName + "\" \"$REAL_BASE/apps/com.termux\" 2>/dev/null || true\n" +
                 "  fi\n" +
@@ -713,14 +785,22 @@ final class TermuxInstaller {
                 "    PROOT_NO_SECCOMP=1 \\\n" +
                 "    \"$PROOT_DIR/bin/proot\" \\\n" +
                 "      -b \"$REAL_APP_DIR:/data/data/com.termux\" \\\n" +
+                "      -b \"$REAL_PREFIX/etc/resolv.conf:/etc/resolv.conf\" \\\n" +
+                "      -b \"$REAL_PREFIX/etc/hosts:/etc/hosts\" \\\n" +
                 "      -w \"/data/data/com.termux/files/home\" \\\n" +
                 "      /system/bin/env \\\n" +
                 "        -u LD_LIBRARY_PATH -u LD_PRELOAD -u PROOT_TMP_DIR -u PROOT_LOADER -u PROOT_LOADER_32 -u PROOT_NO_SECCOMP -u APT_CONFIG \\\n" +
+                "        -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \\\n" +
                 "        HOME=\"/data/data/com.termux/files/home\" \\\n" +
                 "        PREFIX=\"/data/data/com.termux/files/usr\" \\\n" +
                 "        TMPDIR=\"/data/data/com.termux/files/usr/tmp\" \\\n" +
                 "        PATH=\"$PROOT_DIR/shims:/data/data/com.termux/files/usr/bin\" \\\n" +
                 "        BROWSER=\"$PROOT_DIR/shims/xdg-open\" \\\n" +
+                "        GODEBUG=\"${GODEBUG:-netdns=go}\" \\\n" +
+                "        SSL_CERT_FILE=\"/data/data/com.termux/files/usr/etc/tls/cert.pem\" \\\n" +
+                "        CURL_CA_BUNDLE=\"/data/data/com.termux/files/usr/etc/tls/cert.pem\" \\\n" +
+                "        REQUESTS_CA_BUNDLE=\"/data/data/com.termux/files/usr/etc/tls/cert.pem\" \\\n" +
+                "        NODE_EXTRA_CA_CERTS=\"/data/data/com.termux/files/usr/etc/tls/cert.pem\" \\\n" +
                 "        TERMUX_VERSION=\"0.118.0\" \\\n" +
                 "        TERMUX_MAIN_PACKAGE_FORMAT=\"debian\" \\\n" +
                 "        TERMUX_APP_PACKAGE_MANAGER=\"apt\" \\\n" +

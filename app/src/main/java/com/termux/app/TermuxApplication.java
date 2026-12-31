@@ -70,6 +70,9 @@ public class TermuxApplication extends Application {
 
         if (isTermuxFilesDirectoryAccessible) {
             TermuxShellEnvironment.writeEnvironmentToFile(this);
+            // Sync active Android DNS servers into $PREFIX/etc/resolv.conf and listen for network changes
+            TermuxNetworkHelper.syncResolvConf(this);
+            TermuxNetworkHelper.registerNetworkCallback(this);
         }
     }
 
