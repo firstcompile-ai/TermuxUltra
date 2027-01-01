@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="agent_permission_mode_entries">
+        <item>Ask (Default — safest)</item>
+        <item>Auto Edit (auto-approve file edits)</item>
+        <item>Full Access (Caution — skip all prompts)</item>
+    </string-array>
+    <string-array name="agent_permission_mode_values">
+        <item>ask</item>
+        <item>auto-edit</item>
+        <item>full-access</item>
+    </string-array>
+</resources>

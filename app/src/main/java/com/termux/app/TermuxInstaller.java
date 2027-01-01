@@ -624,7 +624,7 @@ final class TermuxInstaller {
         File prootDir = new File(baseDir, "ultra-proot");
         File ultraLogin = new File(prootDir, "bin/ultra-login");
         File prootBin = new File(prootDir, "bin/proot");
-        File versionMarker = new File(prootDir, ".version_v5");
+        File versionMarker = new File(prootDir, ".version_v6");
 
         if (versionMarker.isFile() && prootBin.canExecute() && ultraLogin.canExecute()) {
             return;
@@ -755,6 +755,80 @@ final class TermuxInstaller {
             }
             //noinspection OctalInteger
             Os.chmod(netcheckShim.getAbsolutePath(), 0700);
+
+            // Write agy shim that honors Settings -> Permissions (~/.termux/agent-mode)
+            File agyShim = new File(shimsDir, "agy");
+            String agyShimScript =
+                "#!/data/data/com.termux/files/usr/bin/bash\n" +
+                "REAL_AGY=\"\"\n" +
+                "if [ -x \"$HOME/.local/bin/agy\" ]; then\n" +
+                "  REAL_AGY=\"$HOME/.local/bin/agy\"\n" +
+                "elif [ -x \"$PREFIX/bin/agy\" ]; then\n" +
+                "  REAL_AGY=\"$PREFIX/bin/agy\"\n" +
+                "else\n" +
+                "  IFS=':' read -ra DIRS <<< \"$PATH\"\n" +
+                "  for d in \"${DIRS[@]}\"; do\n" +
+                "    case \"$d\" in *\"/ultra-proot/shims\"*) continue ;; esac\n" +
+                "    if [ -x \"$d/agy\" ]; then REAL_AGY=\"$d/agy\"; break; fi\n" +
+                "  done\n" +
+                "fi\n" +
+                "if [ -z \"$REAL_AGY\" ]; then\n" +
+                "  echo \"agy: command not found\" >&2\n" +
+                "  exit 127\n" +
+                "fi\n" +
+                "MODE_FILE=\"$HOME/.termux/agent-mode\"\n" +
+                "MODE=\"ask\"\n" +
+                "if [ -r \"$MODE_FILE\" ]; then\n" +
+                "  MODE=\"$(head -n1 \"$MODE_FILE\" 2>/dev/null | tr -d ' \\r\\n\\t' | tr '[:upper:]' '[:lower:]')\"\n" +
+                "fi\n" +
+                "HAS_OVERRIDE=0\n" +
+                "for arg in \"$@\"; do\n" +
+                "  case \"$arg\" in\n" +
+                "    --mode|--mode=*|--dangerously-skip-permissions|--help|-h|--version|-v)\n" +
+                "      HAS_OVERRIDE=1 ;;\n" +
+                "  esac\n" +
+                "done\n" +
+                "if [ $# -ge 1 ]; then\n" +
+                "  case \"$1\" in\n" +
+                "    acp|agent|agents|agentview|changelog|conversations|help|install|login|logout|mcp|mic-serve|models|plugin|plugins|remote-control|server|update|usage)\n" +
+                "      HAS_OVERRIDE=1 ;;\n" +
+                "  esac\n" +
+                "fi\n" +
+                "if [ \"$HAS_OVERRIDE\" -eq 0 ]; then\n" +
+                "  case \"$MODE\" in\n" +
+                "    auto-edit) exec \"$REAL_AGY\" --mode accept-edits \"$@\" ;;\n" +
+                "    full-access) exec \"$REAL_AGY\" --dangerously-skip-permissions \"$@\" ;;\n" +
+                "  esac\n" +
+                "fi\n" +
+                "exec \"$REAL_AGY\" \"$@\"\n";
+            try (FileOutputStream fos = new FileOutputStream(agyShim)) {
+                fos.write(agyShimScript.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            //noinspection OctalInteger
+            Os.chmod(agyShim.getAbsolutePath(), 0700);
+
+            // Also install profile.d wrapper so bash shells where ~/.local/bin precedes shims still honor agent-mode
+            File profileD = new File(realPrefix, "etc/profile.d");
+            if (profileD.isDirectory() || profileD.mkdirs()) {
+                File agentModeProfile = new File(profileD, "ultra-agent-mode.sh");
+                String profileScript =
+                    "# Termux Ultra AI agent permission mode wrapper (Settings -> Permissions)\n" +
+                    "agy() {\n" +
+                    "  local shim=\"" + prootDir.getAbsolutePath() + "/shims/agy\"\n" +
+                    "  if [ -x \"$shim\" ]; then\n" +
+                    "    \"$shim\" \"$@\"\n" +
+                    "  else\n" +
+                    "    command agy \"$@\"\n" +
+                    "  fi\n" +
+                    "}\n";
+                try (FileOutputStream fos = new FileOutputStream(agentModeProfile)) {
+                    fos.write(profileScript.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+                try {
+                    //noinspection OctalInteger
+                    Os.chmod(agentModeProfile.getAbsolutePath(), 0644);
+                } catch (Exception ignored) {}
+            }
 
             String script =
                 "#!/system/bin/sh\n" +

@@ -7,6 +7,12 @@
         app:fragment="com.termux.app.fragments.settings.TermuxPreferencesFragment"/>
 
     <Preference
+        app:key="termux_permissions"
+        app:title="Permissions"
+        app:summary="AI agent mode: Ask, Auto Edit, Full Access"
+        app:fragment="com.termux.app.fragments.settings.TermuxPermissionsPreferencesFragment"/>
+
+    <Preference
         app:key="termux_api"
         app:title="@string/termux_api_preferences_title"
         app:summary="@string/termux_api_preferences_summary"

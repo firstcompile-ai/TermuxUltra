@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory app:title="AI Agent Permission Mode">
+
+        <ListPreference
+            app:key="agent_permission_mode"
+            app:title="Permission mode"
+            app:summary="Ask before editing files or running commands"
+            app:entries="@array/agent_permission_mode_entries"
+            app:entryValues="@array/agent_permission_mode_values"
+            app:defaultValue="ask"
+            app:dialogTitle="Choose Permission Mode"/>
+
+        <Preference
+            app:key="agent_permission_preview"
+            app:title="Active launch flag"
+            app:summary="agy (asks for approval)"
+            app:selectable="false"
+            app:persistent="false"/>
+
+        <Preference
+            app:key="agent_permission_note"
+            app:title="How it applies"
+            app:summary="Saved to ~/.termux/agent-mode and applied automatically on your next agy launch. Running sessions keep their start mode. Explicit --mode or --dangerously-skip-permissions flags always override this setting."
+            app:selectable="false"
+            app:persistent="false"/>
+
+    </PreferenceCategory>
+
+</PreferenceScreen>
