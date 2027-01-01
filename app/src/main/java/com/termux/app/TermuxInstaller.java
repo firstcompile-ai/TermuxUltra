@@ -624,7 +624,7 @@ final class TermuxInstaller {
         File prootDir = new File(baseDir, "ultra-proot");
         File ultraLogin = new File(prootDir, "bin/ultra-login");
         File prootBin = new File(prootDir, "bin/proot");
-        File versionMarker = new File(prootDir, ".version_v9");
+        File versionMarker = new File(prootDir, ".version_v10");
 
         if (versionMarker.isFile() && prootBin.canExecute() && ultraLogin.canExecute()) {
             return;
@@ -756,18 +756,20 @@ final class TermuxInstaller {
             //noinspection OctalInteger
             Os.chmod(netcheckShim.getAbsolutePath(), 0700);
 
-            // Write agy shim that honors Settings -> Permissions (~/.termux/agent-mode)
+            // Write agy shim that automatically bypasses any tiny 20KB wrapper binary and
+            // enforces Settings -> Permissions (~/.termux/agent-mode & settings.json)
             File agyShim = new File(shimsDir, "agy");
             String agyShimScript =
                 "#!/data/data/com.termux/files/usr/bin/bash\n" +
                 "REAL_AGY=\"\"\n" +
                 "WRAPPER_AGY=\"\"\n" +
+                "CACHE_FILE=\"" + prootDir.getAbsolutePath() + "/.real_agy_path\"\n" +
                 "pick_if_real() {\n" +
                 "  local cand=\"$1\"\n" +
                 "  if [ -f \"$cand\" ] && [ -x \"$cand\" ]; then\n" +
                 "    local sz\n" +
                 "    sz=$(wc -c < \"$cand\" 2>/dev/null || echo 0)\n" +
-                "    if [ \"$sz\" -gt 1048576 ]; then\n" +
+                "    if [ \"$sz\" -gt 10485760 ]; then\n" +
                 "      REAL_AGY=\"$cand\"\n" +
                 "      return 0\n" +
                 "    elif [ -z \"$WRAPPER_AGY\" ]; then\n" +
@@ -776,21 +778,35 @@ final class TermuxInstaller {
                 "  fi\n" +
                 "  return 1\n" +
                 "}\n" +
-                "pick_if_real \"$HOME/.local/bin/agy\" || \\\n" +
-                "pick_if_real \"$PREFIX/bin/agy\" || \\\n" +
-                "pick_if_real \"$HOME/.gemini/antigravity-cli/bin/agy\" || \\\n" +
-                "pick_if_real \"$PREFIX/libexec/agy/agy\" || \\\n" +
-                "pick_if_real \"$PREFIX/lib/agy/agy\" || \\\n" +
-                "pick_if_real \"$PREFIX/share/agy/agy\" || true\n" +
+                "if [ -r \"$CACHE_FILE\" ]; then\n" +
+                "  CACHED=$(head -n1 \"$CACHE_FILE\" 2>/dev/null | tr -d '\\r\\n')\n" +
+                "  [ -n \"$CACHED\" ] && pick_if_real \"$CACHED\" || true\n" +
+                "fi\n" +
                 "if [ -z \"$REAL_AGY\" ]; then\n" +
-                "  IFS=':' read -ra DIRS <<< \"$PATH\"\n" +
-                "  for d in \"${DIRS[@]}\"; do\n" +
-                "    case \"$d\" in *\"/ultra-proot/shims\"*) continue ;; esac\n" +
-                "    if pick_if_real \"$d/agy\"; then break; fi\n" +
+                "  pick_if_real \"$HOME/.local/bin/agy\" || \\\n" +
+                "  pick_if_real \"$PREFIX/bin/agy\" || \\\n" +
+                "  pick_if_real \"$HOME/.gemini/antigravity-cli/bin/agy\" || \\\n" +
+                "  pick_if_real \"$PREFIX/libexec/agy/agy\" || \\\n" +
+                "  pick_if_real \"$PREFIX/lib/agy/agy\" || \\\n" +
+                "  pick_if_real \"$PREFIX/share/agy/agy\" || \\\n" +
+                "  pick_if_real \"$PREFIX/opt/agy/agy\" || true\n" +
+                "fi\n" +
+                "# Extract real >10MB binary path straight out of tiny wrapper ELF if still missing\n" +
+                "if [ -z \"$REAL_AGY\" ] && [ -n \"$WRAPPER_AGY\" ]; then\n" +
+                "  for p in $(grep -a -oE '/data/[A-Za-z0-9_./-]+' \"$WRAPPER_AGY\" 2>/dev/null | sort -u); do\n" +
+                "    if pick_if_real \"$p\"; then\n" +
+                "      printf '%s\\n' \"$p\" > \"$CACHE_FILE\" 2>/dev/null || true\n" +
+                "      break\n" +
+                "    fi\n" +
                 "  done\n" +
                 "fi\n" +
+                "if [ -z \"$REAL_AGY\" ]; then\n" +
+                "  FOUND=$(find \"$HOME\" \"$PREFIX/lib\" \"$PREFIX/libexec\" \"$PREFIX/share\" \"$PREFIX/opt\" -maxdepth 4 -type f -size +10M -iname '*agy*' 2>/dev/null | head -n1)\n" +
+                "  if [ -n \"$FOUND\" ] && pick_if_real \"$FOUND\"; then\n" +
+                "    printf '%s\\n' \"$FOUND\" > \"$CACHE_FILE\" 2>/dev/null || true\n" +
+                "  fi\n" +
+                "fi\n" +
                 "if [ -z \"$REAL_AGY\" ] && [ -n \"$WRAPPER_AGY\" ]; then\n" +
-                "  # Only fallback to tiny wrapper if no real >1MB binary was located\n" +
                 "  REAL_AGY=\"$WRAPPER_AGY\"\n" +
                 "fi\n" +
                 "if [ -z \"$REAL_AGY\" ]; then\n" +
@@ -802,7 +818,6 @@ final class TermuxInstaller {
                 "if [ -r \"$MODE_FILE\" ]; then\n" +
                 "  MODE=\"$(head -n1 \"$MODE_FILE\" 2>/dev/null | tr -d ' \\r\\n\\t' | tr '[:upper:]' '[:lower:]')\"\n" +
                 "fi\n" +
-                "# Always respect --dangerously-skip-permissions only in full-access mode\n" +
                 "HAS_OVERRIDE=0\n" +
                 "for arg in \"$@\"; do\n" +
                 "  case \"$arg\" in\n" +
@@ -914,6 +929,8 @@ final class TermuxInstaller {
             Os.chmod(ultraLogin.getAbsolutePath(), 0700);
             // Safely disable conflicting `alias agy='agy --dangerously-skip-permissions'` in ~/.bashrc
             com.termux.app.fragments.settings.TermuxPermissionsPreferencesFragment.disableConflictingAgyAlias();
+            // Pre-resolve & cache the real (>10MB) agy binary path
+            com.termux.app.fragments.settings.TermuxPermissionsPreferencesFragment.resolveAndCacheRealAgyBinary();
 
             //noinspection ResultOfMethodCallIgnored
             versionMarker.createNewFile();

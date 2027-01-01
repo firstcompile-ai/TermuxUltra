@@ -8,6 +8,7 @@ import android.widget.Toast;
 
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.preference.ListPreference;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
@@ -20,6 +21,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -28,12 +30,17 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Real AI Agent permission mode selector.
- * Writes official agy ~/.gemini/antigravity-cli/settings.json keys (preserving all
- * existing keys like trustedWorkspaces, model, custom rules) AND ~/.termux/agent-mode
- * (read by ultra-proot/shims/agy so --settings flags always match on startup).
+ * - Writes official agy ~/.gemini/antigravity-cli/settings.json keys (clean JSON,
+ *   preserving trustedWorkspaces, model, custom rules).
+ * - Writes ~/.termux/agent-mode and caches the REAL (>1MB) agy binary path in
+ *   ultra-proot/.real_agy_path, automatically bypassing any tiny C wrapper binary
+ *   that might hardcode --dangerously-skip-permissions.
+ * - Disables any conflicting `alias agy='--dangerously-skip-permissions'` in ~/.bashrc.
  */
 @Keep
 public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentCompat {
@@ -43,6 +50,9 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
     public static final String MODE_ASK = "ask";
     public static final String MODE_AUTO_EDIT = "auto-edit";
     public static final String MODE_FULL_ACCESS = "full-access";
+
+    private static final long MIN_REAL_AGY_BYTES = 10L * 1024L * 1024L; // 10 MB
+    private static final Pattern PATH_PATTERN = Pattern.compile("/data/[A-Za-z0-9_./-]+");
 
     private static final List<String> AUTO_EDIT_ASK_GUARDS = Arrays.asList(
         "command(rm)",
@@ -64,7 +74,14 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
         mPreviewPref = findPreference("agent_permission_preview");
         mBinaryPref = findPreference("agent_binary_status");
 
-        updateDetectedBinarySummary();
+        // Run real binary discovery + cache refresh off the UI thread
+        new Thread(() -> {
+            File realBin = resolveAndCacheRealAgyBinary();
+            disableConflictingAgyAlias();
+            if (getActivity() != null) {
+                getActivity().runOnUiThread(() -> updateBinarySummary(realBin));
+            }
+        }).start();
 
         String currentMode = readSavedMode();
         if (mModePref != null) {
@@ -102,11 +119,12 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
         boolean okMode = writeAgentModeFile(normalized);
         boolean okJson = writeAgySettingsJson(normalized);
         boolean cleanedAlias = disableConflictingAgyAlias();
+        resolveAndCacheRealAgyBinary();
         updateUiForMode(normalized);
         if (okJson) {
-            String extra = cleanedAlias ? " (disabled conflicting alias agy in ~/.bashrc)" : "";
+            String extra = cleanedAlias ? " (disabled conflicting alias agy)" : "";
             Toast.makeText(context,
-                modeLabel(normalized) + " saved" + extra + " — open a new shell & restart agy",
+                modeLabel(normalized) + " saved" + extra + " — restart agy to apply",
                 Toast.LENGTH_LONG).show();
         } else if (okMode) {
             Toast.makeText(context,
@@ -117,11 +135,202 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
         }
     }
 
+    private void updateBinarySummary(@Nullable File bin) {
+        if (mBinaryPref == null) return;
+        if (bin == null) {
+            mBinaryPref.setSummary("Not found — install agy inside Termux Ultra");
+            return;
+        }
+        long bytes = bin.length();
+        if (bytes >= MIN_REAL_AGY_BYTES) {
+            mBinaryPref.setSummary(bin.getAbsolutePath() + " · " + (bytes / (1024 * 1024)) + " MB (real binary, wrapper bypassed)");
+        } else {
+            boolean hasSkipFlag = binaryContainsString(bin, "--dangerously-skip-permissions");
+            String warn = hasSkipFlag ? " · HARDCODES --dangerously-skip-permissions!" : " · tiny wrapper";
+            mBinaryPref.setSummary(bin.getAbsolutePath() + " · " + (bytes / 1024) + " KB" + warn);
+        }
+    }
+
+    private void updateUiForMode(@NonNull String mode) {
+        String normalized = normalizeMode(mode);
+        if (mModePref != null) {
+            switch (normalized) {
+                case MODE_AUTO_EDIT:
+                    mModePref.setSummary("Auto Edit — auto-approves edits; asks before commands & rm/rmdir");
+                    break;
+                case MODE_FULL_ACCESS:
+                    mModePref.setSummary("Full Access (Caution) — skips all permission prompts");
+                    break;
+                default:
+                    mModePref.setSummary("Ask — strict mode; asks before EVERY tool action & command");
+                    break;
+            }
+        }
+        if (mPreviewPref != null) {
+            switch (normalized) {
+                case MODE_AUTO_EDIT:
+                    mPreviewPref.setSummary("agentMode=\"accept-edits\" · toolPermission=\"request-review\" + ask(rm/rmdir)");
+                    break;
+                case MODE_FULL_ACCESS:
+                    mPreviewPref.setSummary("toolPermission=\"always-proceed\" · allowNonWorkspaceAccess=true");
+                    break;
+                default:
+                    mPreviewPref.setSummary("agentMode=\"\" · toolPermission=\"strict\" (overrides auto mode)");
+                    break;
+            }
+        }
+    }
+
     /**
-     * Safely comments out `alias agy='agy --dangerously-skip-permissions'` (or any alias agy=
-     * forcing --dangerously-skip-permissions) inside Termux Ultra's ~/.bashrc so Settings ->
-     * Permissions actually takes effect. Keeps a .bashrc.bak backup and never touches other aliases.
+     * Automatically locates the real (>10MB) agy ELF binary — including inspecting
+     * any tiny wrapper binary's embedded paths — and caches it in ultra-proot/.real_agy_path.
      */
+    @Nullable
+    public static File resolveAndCacheRealAgyBinary() {
+        File home = new File(TermuxConstants.TERMUX_HOME_DIR_PATH);
+        File prefix = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH);
+        File prootDir = new File(TermuxConstants.TERMUX_FILES_DIR_PATH, "ultra-proot");
+        File cacheFile = new File(prootDir, ".real_agy_path");
+
+        // 1. Check standard real binary locations first
+        List<File> directCandidates = Arrays.asList(
+            new File(home, ".local/bin/agy"),
+            new File(prefix, "bin/agy"),
+            new File(home, ".gemini/antigravity-cli/bin/agy"),
+            new File(prefix, "libexec/agy/agy"),
+            new File(prefix, "lib/agy/agy"),
+            new File(prefix, "share/agy/agy"),
+            new File(prefix, "opt/agy/agy")
+        );
+        for (File c : directCandidates) {
+            if (isRealLargeBinary(c)) {
+                saveCache(cacheFile, toVirtualPath(c));
+                return c;
+            }
+        }
+
+        // 2. If $PREFIX/bin/agy is a tiny wrapper (<10MB), extract embedded /data/... paths!
+        File usrBin = new File(prefix, "bin/agy");
+        if (usrBin.isFile() && usrBin.length() < MIN_REAL_AGY_BYTES) {
+            File fromWrapper = findRealBinaryReferencedByWrapper(usrBin);
+            if (fromWrapper != null) {
+                saveCache(cacheFile, toVirtualPath(fromWrapper));
+                return fromWrapper;
+            }
+        }
+
+        // 3. Bounded recursive scan of home & prefix for a >10MB executable containing "agy"
+        File found = scanDirForRealAgy(home, 4);
+        if (found == null) found = scanDirForRealAgy(new File(prefix, "lib"), 4);
+        if (found == null) found = scanDirForRealAgy(new File(prefix, "libexec"), 4);
+        if (found == null) found = scanDirForRealAgy(new File(prefix, "share"), 4);
+        if (found == null) found = scanDirForRealAgy(new File(prefix, "opt"), 4);
+        if (found != null) {
+            saveCache(cacheFile, toVirtualPath(found));
+            return found;
+        }
+
+        // Fallback: return wrapper if that's all that exists (clear cache so we keep looking later)
+        if (cacheFile.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            cacheFile.delete();
+        }
+        return (usrBin.isFile() && usrBin.canExecute()) ? usrBin : null;
+    }
+
+    private static boolean isRealLargeBinary(@Nullable File f) {
+        return f != null && f.isFile() && f.canExecute() && f.length() >= MIN_REAL_AGY_BYTES;
+    }
+
+    @Nullable
+    private static File findRealBinaryReferencedByWrapper(@NonNull File wrapper) {
+        byte[] bytes = readBytesLimited(wrapper, 512 * 1024);
+        if (bytes == null) return null;
+        String ascii = new String(bytes, StandardCharsets.ISO_8859_1);
+        Matcher m = PATH_PATTERN.matcher(ascii);
+        while (m.find()) {
+            String p = m.group();
+            File f = resolvePossiblyVirtualPath(p);
+            if (isRealLargeBinary(f)) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    private static boolean binaryContainsString(@NonNull File file, @NonNull String needle) {
+        byte[] bytes = readBytesLimited(file, 512 * 1024);
+        if (bytes == null) return false;
+        String ascii = new String(bytes, StandardCharsets.ISO_8859_1);
+        return ascii.contains(needle);
+    }
+
+    @Nullable
+    private static byte[] readBytesLimited(@NonNull File file, int maxBytes) {
+        try (FileInputStream fis = new FileInputStream(file);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while (total < maxBytes && (n = fis.read(buf, 0, Math.min(buf.length, maxBytes - total))) != -1) {
+                bos.write(buf, 0, n);
+                total += n;
+            }
+            return bos.toByteArray();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static File scanDirForRealAgy(@Nullable File dir, int maxDepth) {
+        if (dir == null || maxDepth < 0 || !dir.isDirectory()) return null;
+        File[] children = dir.listFiles();
+        if (children == null) return null;
+        for (File child : children) {
+            String name = child.getName().toLowerCase(Locale.US);
+            if (child.isFile()) {
+                if (name.contains("agy") && isRealLargeBinary(child)) {
+                    return child;
+                }
+            } else if (child.isDirectory() && maxDepth > 0 && !name.equals("node_modules") && !name.equals(".git")) {
+                File nested = scanDirForRealAgy(child, maxDepth - 1);
+                if (nested != null) return nested;
+            }
+        }
+        return null;
+    }
+
+    private static File resolvePossiblyVirtualPath(@NonNull String path) {
+        File direct = new File(path);
+        if (direct.exists()) return direct;
+        String pkg = TermuxConstants.TERMUX_PACKAGE_NAME;
+        if (path.startsWith("/data/data/com.termux/")) {
+            return new File("/data/data/" + pkg + "/" + path.substring("/data/data/com.termux/".length()));
+        }
+        return direct;
+    }
+
+    private static String toVirtualPath(@NonNull File f) {
+        String abs = f.getAbsolutePath();
+        String realPrefix = "/data/data/" + TermuxConstants.TERMUX_PACKAGE_NAME + "/";
+        if (abs.startsWith(realPrefix)) {
+            return "/data/data/com.termux/" + abs.substring(realPrefix.length());
+        }
+        return abs;
+    }
+
+    private static void saveCache(@NonNull File cacheFile, @NonNull String virtualPath) {
+        try {
+            File parent = cacheFile.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
+            writeAtomic(cacheFile, virtualPath + "\n", 0644);
+        } catch (Exception ignored) {}
+    }
+
     public static boolean disableConflictingAgyAlias() {
         File bashrc = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".bashrc");
         if (!bashrc.isFile()) return false;
@@ -154,62 +363,6 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
         } catch (Exception e) {
             Logger.logError(LOG_TAG, "Failed cleaning conflicting agy alias: " + e.getMessage());
             return false;
-        }
-    }
-
-    private void updateDetectedBinarySummary() {
-        if (mBinaryPref == null) return;
-        File home = new File(TermuxConstants.TERMUX_HOME_DIR_PATH);
-        File prefix = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH);
-        File localBin = new File(home, ".local/bin/agy");
-        File usrBin = new File(prefix, "bin/agy");
-
-        File chosen = null;
-        if (localBin.isFile() && localBin.canExecute()) {
-            chosen = localBin;
-        } else if (usrBin.isFile() && usrBin.canExecute()) {
-            chosen = usrBin;
-        }
-
-        if (chosen == null) {
-            mBinaryPref.setSummary("Not found in ~/.local/bin/agy or $PREFIX/bin/agy");
-            return;
-        }
-
-        long bytes = chosen.length();
-        String sizeStr = bytes >= 1024 * 1024
-            ? (bytes / (1024 * 1024)) + " MB (real binary)"
-            : (bytes / 1024) + " KB (wrapper detected — may override flags!)";
-        mBinaryPref.setSummary(chosen.getAbsolutePath() + " · " + sizeStr);
-    }
-
-    private void updateUiForMode(@NonNull String mode) {
-        String normalized = normalizeMode(mode);
-        if (mModePref != null) {
-            switch (normalized) {
-                case MODE_AUTO_EDIT:
-                    mModePref.setSummary("Auto Edit — auto-approves edits; asks before commands & rm/rmdir");
-                    break;
-                case MODE_FULL_ACCESS:
-                    mModePref.setSummary("Full Access (Caution) — skips all permission prompts");
-                    break;
-                default:
-                    mModePref.setSummary("Ask — strict mode; asks before EVERY tool action & command");
-                    break;
-            }
-        }
-        if (mPreviewPref != null) {
-            switch (normalized) {
-                case MODE_AUTO_EDIT:
-                    mPreviewPref.setSummary("agentMode=\"accept-edits\" · toolPermission=\"request-review\" + ask(rm/rmdir)");
-                    break;
-                case MODE_FULL_ACCESS:
-                    mPreviewPref.setSummary("toolPermission=\"always-proceed\" · allowNonWorkspaceAccess=true");
-                    break;
-                default:
-                    mPreviewPref.setSummary("agentMode=\"\" · toolPermission=\"strict\" (overrides auto mode)");
-                    break;
-            }
         }
     }
 
@@ -289,7 +442,6 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
                 obj = new JSONObject();
             }
 
-            // Preserve all unrelated keys (trustedWorkspaces, model, custom allow/deny rules)
             obj.put("enableTerminalSandbox", false);
 
             if (MODE_FULL_ACCESS.equals(mode)) {
@@ -305,7 +457,6 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
                 obj.put("allowNonWorkspaceAccess", false);
                 updateAskGuards(obj, true);
             } else {
-                // Strict overrides auto mode AND allow rules — prompts before every tool action
                 obj.put("agentMode", "");
                 obj.put("toolPermission", "strict");
                 obj.put("artifactReviewPolicy", "asks-for-review");
@@ -313,7 +464,9 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
                 updateAskGuards(obj, false);
             }
 
-            writeAtomic(file, obj.toString(2) + "\n", 0600);
+            // Unescape Android JSONObject's \/ -> / for clean readable settings.json
+            String cleanJson = obj.toString(2).replace("\\/", "/") + "\n";
+            writeAtomic(file, cleanJson, 0600);
             return true;
         } catch (Exception e) {
             Logger.logError(LOG_TAG, "Failed writing agy settings.json: " + e.getMessage());
