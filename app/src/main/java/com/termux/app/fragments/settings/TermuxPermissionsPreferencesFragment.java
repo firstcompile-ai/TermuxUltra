@@ -16,6 +16,7 @@ import com.termux.R;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxConstants;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -24,12 +25,15 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 
 /**
  * Real AI Agent permission mode selector.
- * Writes directly to ~/.gemini/antigravity-cli/settings.json (preserving all existing
- * keys like trustedWorkspaces, model, etc.) AND ~/.termux/agent-mode (for ultra-proot/shims/agy).
+ * Writes official agy ~/.gemini/antigravity-cli/settings.json keys (preserving all
+ * existing keys like trustedWorkspaces, model, custom rules) AND ~/.termux/agent-mode
+ * (read by ultra-proot/shims/agy so --settings flags always match on startup).
  */
 @Keep
 public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentCompat {
@@ -39,6 +43,11 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
     public static final String MODE_ASK = "ask";
     public static final String MODE_AUTO_EDIT = "auto-edit";
     public static final String MODE_FULL_ACCESS = "full-access";
+
+    private static final List<String> AUTO_EDIT_ASK_GUARDS = Arrays.asList(
+        "command(rm)",
+        "command(rmdir)"
+    );
 
     private ListPreference mModePref;
     private Preference mPreviewPref;
@@ -91,7 +100,7 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
         updateUiForMode(normalized);
         if (okJson) {
             Toast.makeText(context,
-                modeLabel(normalized) + " saved to agy settings.json (restart agy or use Shift+Tab inside running session)",
+                modeLabel(normalized) + " saved — restart agy to apply",
                 Toast.LENGTH_LONG).show();
         } else if (okMode) {
             Toast.makeText(context,
@@ -107,26 +116,26 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
         if (mModePref != null) {
             switch (normalized) {
                 case MODE_AUTO_EDIT:
-                    mModePref.setSummary("Auto Edit — auto-approves workspace edits; asks before commands");
+                    mModePref.setSummary("Auto Edit — auto-approves edits; asks before commands & rm/rmdir");
                     break;
                 case MODE_FULL_ACCESS:
                     mModePref.setSummary("Full Access (Caution) — skips all permission prompts");
                     break;
                 default:
-                    mModePref.setSummary("Ask — prompts before editing files or running commands");
+                    mModePref.setSummary("Ask — strict mode; asks before EVERY tool action & command");
                     break;
             }
         }
         if (mPreviewPref != null) {
             switch (normalized) {
                 case MODE_AUTO_EDIT:
-                    mPreviewPref.setSummary("agentMode=\"accept-edits\" · toolPermission=\"request-review\"");
+                    mPreviewPref.setSummary("agentMode=\"accept-edits\" · toolPermission=\"request-review\" + ask(rm/rmdir)");
                     break;
                 case MODE_FULL_ACCESS:
                     mPreviewPref.setSummary("toolPermission=\"always-proceed\" · allowNonWorkspaceAccess=true");
                     break;
                 default:
-                    mPreviewPref.setSummary("agentMode=\"\" · toolPermission=\"request-review\"");
+                    mPreviewPref.setSummary("agentMode=\"\" · toolPermission=\"strict\" (overrides auto mode)");
                     break;
             }
         }
@@ -156,17 +165,19 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
     }
 
     public static String readSavedMode() {
-        // Prefer actual agy settings.json so UI always reflects real agy config
         File jsonFile = getAgySettingsFile();
         if (jsonFile.isFile()) {
             try {
                 String content = readWholeFile(jsonFile);
                 if (!content.trim().isEmpty()) {
                     JSONObject obj = new JSONObject(content);
-                    String toolPerm = obj.optString("toolPermission", "request-review");
+                    String toolPerm = obj.optString("toolPermission", "strict");
                     String agentMode = obj.optString("agentMode", "");
                     if ("always-proceed".equalsIgnoreCase(toolPerm)) {
                         return MODE_FULL_ACCESS;
+                    }
+                    if ("strict".equalsIgnoreCase(toolPerm)) {
+                        return MODE_ASK;
                     }
                     if ("accept-edits".equalsIgnoreCase(agentMode)) {
                         return MODE_AUTO_EDIT;
@@ -206,22 +217,28 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
                 obj = new JSONObject();
             }
 
-            // Update only permission/execution keys; keep trustedWorkspaces, model, etc. untouched
+            // Preserve all unrelated keys (trustedWorkspaces, model, custom allow/deny rules)
+            obj.put("enableTerminalSandbox", false);
+
             if (MODE_FULL_ACCESS.equals(mode)) {
                 obj.put("agentMode", "accept-edits");
                 obj.put("toolPermission", "always-proceed");
                 obj.put("artifactReviewPolicy", "always-proceed");
                 obj.put("allowNonWorkspaceAccess", true);
+                updateAskGuards(obj, false);
             } else if (MODE_AUTO_EDIT.equals(mode)) {
                 obj.put("agentMode", "accept-edits");
                 obj.put("toolPermission", "request-review");
                 obj.put("artifactReviewPolicy", "asks-for-review");
                 obj.put("allowNonWorkspaceAccess", false);
+                updateAskGuards(obj, true);
             } else {
+                // Strict overrides auto mode AND allow rules — prompts before every tool action
                 obj.put("agentMode", "");
-                obj.put("toolPermission", "request-review");
+                obj.put("toolPermission", "strict");
                 obj.put("artifactReviewPolicy", "asks-for-review");
                 obj.put("allowNonWorkspaceAccess", false);
+                updateAskGuards(obj, false);
             }
 
             writeAtomic(file, obj.toString(2) + "\n", 0600);
@@ -229,6 +246,42 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
         } catch (Exception e) {
             Logger.logError(LOG_TAG, "Failed writing agy settings.json: " + e.getMessage());
             return false;
+        }
+    }
+
+    private static void updateAskGuards(@NonNull JSONObject root, boolean addRmGuards) throws Exception {
+        JSONObject perms = root.optJSONObject("permissions");
+        if (perms == null) {
+            if (!addRmGuards) return;
+            perms = new JSONObject();
+        }
+
+        JSONArray oldAsk = perms.optJSONArray("ask");
+        JSONArray newAsk = new JSONArray();
+        if (oldAsk != null) {
+            for (int i = 0; i < oldAsk.length(); i++) {
+                String entry = oldAsk.optString(i, "");
+                if (!entry.isEmpty() && !AUTO_EDIT_ASK_GUARDS.contains(entry)) {
+                    newAsk.put(entry);
+                }
+            }
+        }
+        if (addRmGuards) {
+            for (String guard : AUTO_EDIT_ASK_GUARDS) {
+                newAsk.put(guard);
+            }
+        }
+
+        if (newAsk.length() > 0) {
+            perms.put("ask", newAsk);
+        } else {
+            perms.remove("ask");
+        }
+
+        if (perms.length() > 0) {
+            root.put("permissions", perms);
+        } else {
+            root.remove("permissions");
         }
     }
 

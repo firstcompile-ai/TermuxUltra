@@ -624,7 +624,7 @@ final class TermuxInstaller {
         File prootDir = new File(baseDir, "ultra-proot");
         File ultraLogin = new File(prootDir, "bin/ultra-login");
         File prootBin = new File(prootDir, "bin/proot");
-        File versionMarker = new File(prootDir, ".version_v6");
+        File versionMarker = new File(prootDir, ".version_v7");
 
         if (versionMarker.isFile() && prootBin.canExecute() && ultraLogin.canExecute()) {
             return;
@@ -784,7 +784,7 @@ final class TermuxInstaller {
                 "HAS_OVERRIDE=0\n" +
                 "for arg in \"$@\"; do\n" +
                 "  case \"$arg\" in\n" +
-                "    --mode|--mode=*|--dangerously-skip-permissions|--help|-h|--version|-v)\n" +
+                "    --mode|--mode=*|--dangerously-skip-permissions|--settings|--settings=*|--help|-h|--version|-v)\n" +
                 "      HAS_OVERRIDE=1 ;;\n" +
                 "  esac\n" +
                 "done\n" +
@@ -796,8 +796,9 @@ final class TermuxInstaller {
                 "fi\n" +
                 "if [ \"$HAS_OVERRIDE\" -eq 0 ]; then\n" +
                 "  case \"$MODE\" in\n" +
-                "    auto-edit) exec \"$REAL_AGY\" --mode accept-edits \"$@\" ;;\n" +
-                "    full-access) exec \"$REAL_AGY\" --dangerously-skip-permissions \"$@\" ;;\n" +
+                "    auto-edit) exec \"$REAL_AGY\" --mode accept-edits --settings '{\"agentMode\":\"accept-edits\",\"toolPermission\":\"request-review\",\"artifactReviewPolicy\":\"asks-for-review\",\"allowNonWorkspaceAccess\":false,\"enableTerminalSandbox\":false}' \"$@\" ;;\n" +
+                "    full-access) exec \"$REAL_AGY\" --dangerously-skip-permissions --settings '{\"agentMode\":\"accept-edits\",\"toolPermission\":\"always-proceed\",\"artifactReviewPolicy\":\"always-proceed\",\"allowNonWorkspaceAccess\":true,\"enableTerminalSandbox\":false}' \"$@\" ;;\n" +
+                "    *) exec \"$REAL_AGY\" --settings '{\"agentMode\":\"\",\"toolPermission\":\"strict\",\"artifactReviewPolicy\":\"asks-for-review\",\"allowNonWorkspaceAccess\":false,\"enableTerminalSandbox\":false}' \"$@\" ;;\n" +
                 "  esac\n" +
                 "fi\n" +
                 "exec \"$REAL_AGY\" \"$@\"\n";
