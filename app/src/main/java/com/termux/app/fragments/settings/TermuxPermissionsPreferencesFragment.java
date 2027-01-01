@@ -97,10 +97,12 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
         String normalized = normalizeMode(mode);
         boolean okMode = writeAgentModeFile(normalized);
         boolean okJson = writeAgySettingsJson(normalized);
+        boolean cleanedAlias = disableConflictingAgyAlias();
         updateUiForMode(normalized);
         if (okJson) {
+            String extra = cleanedAlias ? " (disabled conflicting alias agy in ~/.bashrc)" : "";
             Toast.makeText(context,
-                modeLabel(normalized) + " saved — restart agy to apply",
+                modeLabel(normalized) + " saved" + extra + " — open a new shell & restart agy",
                 Toast.LENGTH_LONG).show();
         } else if (okMode) {
             Toast.makeText(context,
@@ -108,6 +110,46 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
                 Toast.LENGTH_LONG).show();
         } else {
             Toast.makeText(context, "Could not save permission mode", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * Safely comments out `alias agy='agy --dangerously-skip-permissions'` (or any alias agy=
+     * forcing --dangerously-skip-permissions) inside Termux Ultra's ~/.bashrc so Settings ->
+     * Permissions actually takes effect. Keeps a .bashrc.bak backup and never touches other aliases.
+     */
+    public static boolean disableConflictingAgyAlias() {
+        File bashrc = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".bashrc");
+        if (!bashrc.isFile()) return false;
+        try {
+            String original = readWholeFile(bashrc);
+            String[] lines = original.split("\n", -1);
+            boolean changed = false;
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < lines.length; i++) {
+                String line = lines[i];
+                String trimmed = line.trim();
+                if (!trimmed.startsWith("#") &&
+                    trimmed.startsWith("alias agy=") &&
+                    trimmed.contains("--dangerously-skip-permissions")) {
+                    out.append("# [disabled by Termux Ultra Permissions] ").append(line);
+                    changed = true;
+                } else {
+                    out.append(line);
+                }
+                if (i < lines.length - 1) out.append('\n');
+            }
+            if (!changed) return false;
+
+            File bak = new File(TermuxConstants.TERMUX_HOME_DIR_PATH, ".bashrc.bak");
+            if (!bak.exists()) {
+                writeAtomic(bak, original, 0600);
+            }
+            writeAtomic(bashrc, out.toString(), 0600);
+            return true;
+        } catch (Exception e) {
+            Logger.logError(LOG_TAG, "Failed cleaning conflicting agy alias: " + e.getMessage());
+            return false;
         }
     }
 

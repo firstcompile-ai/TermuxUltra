@@ -624,7 +624,7 @@ final class TermuxInstaller {
         File prootDir = new File(baseDir, "ultra-proot");
         File ultraLogin = new File(prootDir, "bin/ultra-login");
         File prootBin = new File(prootDir, "bin/proot");
-        File versionMarker = new File(prootDir, ".version_v7");
+        File versionMarker = new File(prootDir, ".version_v8");
 
         if (versionMarker.isFile() && prootBin.canExecute() && ultraLogin.canExecute()) {
             return;
@@ -814,6 +814,7 @@ final class TermuxInstaller {
                 File agentModeProfile = new File(profileD, "ultra-agent-mode.sh");
                 String profileScript =
                     "# Termux Ultra AI agent permission mode wrapper (Settings -> Permissions)\n" +
+                    "unalias agy 2>/dev/null || true\n" +
                     "agy() {\n" +
                     "  local shim=\"" + prootDir.getAbsolutePath() + "/shims/agy\"\n" +
                     "  if [ -x \"$shim\" ]; then\n" +
@@ -889,6 +890,9 @@ final class TermuxInstaller {
             }
             //noinspection OctalInteger
             Os.chmod(ultraLogin.getAbsolutePath(), 0700);
+            // Safely disable conflicting `alias agy='agy --dangerously-skip-permissions'` in ~/.bashrc
+            com.termux.app.fragments.settings.TermuxPermissionsPreferencesFragment.disableConflictingAgyAlias();
+
             //noinspection ResultOfMethodCallIgnored
             versionMarker.createNewFile();
             Logger.logInfo(LOG_TAG, "Installed ultra-proot launcher at " + ultraLogin.getAbsolutePath());
