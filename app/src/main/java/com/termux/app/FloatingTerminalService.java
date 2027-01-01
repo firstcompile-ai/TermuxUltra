@@ -131,8 +131,9 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private static final long EDGE_PEEK_AFTER_IDLE_MS = 25000L;
     private static final float HARD_SLAM_SPEED = 1480f;
     private static final long BOUNCE_COMBO_WINDOW_MS = 1800L;
-    private static final float SHAKE_G_THRESHOLD = 2.35f;
-    private static final long SHAKE_WINDOW_MS = 950L;
+    private static final float SHAKE_G_THRESHOLD = 1.42f;
+    private static final long SHAKE_WINDOW_MS = 1400L;
+    private static final long SHAKE_SPIKE_GAP_MS = 160L;
 
     private static final Pattern ANSI_PATTERN = Pattern.compile("\\x1B\\[[0-9;?]*[ -/]*[@-~]");
     private static final Pattern JUNK_CHARS_PATTERN = Pattern.compile("[\\u2800-\\u28FF\\u2500-\\u257F\\u2580-\\u259F\\u25A0-\\u25FF\\u2502\\u2503\\u256D-\\u2570]+");
@@ -1407,6 +1408,9 @@ public final class FloatingTerminalService extends Service implements Choreograp
                             float gForce = (float) Math.sqrt(x * x + y * y + z * z) / SensorManager.GRAVITY_EARTH;
                             if (gForce > SHAKE_G_THRESHOLD) {
                                 long now = SystemClock.uptimeMillis();
+                                if (now - mLastShakeSpikeMs < SHAKE_SPIKE_GAP_MS) {
+                                    return; // Ignore same wave
+                                }
                                 if (now - mLastShakeSpikeMs < SHAKE_WINDOW_MS) {
                                     mShakeSpikeCount++;
                                 } else {
