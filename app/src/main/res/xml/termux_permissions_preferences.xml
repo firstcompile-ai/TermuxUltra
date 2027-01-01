@@ -14,15 +14,15 @@
 
         <Preference
             app:key="agent_permission_preview"
-            app:title="Active launch flag"
-            app:summary="agy (asks for approval)"
+            app:title="Active agy settings"
+            app:summary="agentMode=&quot;&quot; · toolPermission=&quot;request-review&quot;"
             app:selectable="false"
             app:persistent="false"/>
 
         <Preference
             app:key="agent_permission_note"
             app:title="How it applies"
-            app:summary="Saved to ~/.termux/agent-mode and applied automatically on your next agy launch. Running sessions keep their start mode. Explicit --mode or --dangerously-skip-permissions flags always override this setting."
+            app:summary="Updates ~/.gemini/antigravity-cli/settings.json directly (keeps trustedWorkspaces &amp; model safe) plus ~/.termux/agent-mode. Restart agy for the new setting to take effect — inside an already-running agy session, press Shift+Tab or run /permissions to switch live."
             app:selectable="false"
             app:persistent="false"/>
 
