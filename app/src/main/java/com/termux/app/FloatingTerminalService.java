@@ -474,9 +474,9 @@ public final class FloatingTerminalService extends Service implements Choreograp
             case SND_TAP:
                 return sweepTone(sr, 760f, 960f, 52, 0.20f, false);
             case SND_DIZZY_FAINT: {
-                short[] wobble = vibratoTone(sr, 560f, 95f, 11f, 290, 0.25f);
-                short[] powerDown = sweepTone(sr, 610f, 105f, 500, 0.26f, false);
-                return concat(wobble, powerDown);
+                short[] swirl = vibratoTone(sr, 580f, 120f, 14f, 780, 0.24f);
+                short[] powerDown = sweepTone(sr, 610f, 105f, 480, 0.26f, false);
+                return concat(swirl, powerDown);
             }
             case SND_WAKE: {
                 short[] bip = sweepTone(sr, 440f, 510f, 65, 0.22f, false);
@@ -926,10 +926,10 @@ public final class FloatingTerminalService extends Service implements Choreograp
                 drawXEye(canvas, rightCx, faceY, dpf(3.2f));
 
             } else if (isDizzy) {
-                // Spinning spiral dizzy eyes!
-                mMouthPaint.setStrokeWidth(dpf(1.5f));
-                drawSpiralEye(canvas, leftCx, faceY, mDizzyPhase);
-                drawSpiralEye(canvas, rightCx, faceY, -mDizzyPhase * 1.15f);
+                // Fast bold counter-rotating spiral dizzy eyes!
+                mMouthPaint.setStrokeWidth(dpf(2.0f));
+                drawSpiralEye(canvas, leftCx, faceY, mDizzyPhase * 2.4f);
+                drawSpiralEye(canvas, rightCx, faceY, -mDizzyPhase * 2.6f);
 
             } else if (mExpression == EXPR_HAPPY || mExpression == EXPR_CHARGING) {
                 mMouthPaint.setStrokeWidth(dpf(2.5f));
@@ -1086,19 +1086,34 @@ public final class FloatingTerminalService extends Service implements Choreograp
                 canvas.drawPath(mStarPath, mStarPaint);
             }
 
-            // 6. Orbiting glowing cartoon stars above head while dizzy or fainted!
+            // 6. Spinner motion-blur arcs + orbiting golden stars while dizzy/fainted!
+            if (isDizzy) {
+                float blurR = dpf(31f);
+                float deg = (float) Math.toDegrees(mDizzyPhase) * 2.2f;
+                mBarRect.set(cx - blurR, baseHeadCy - blurR, cx + blurR, baseHeadCy + blurR);
+                mGlowPaint.setColor(Color.parseColor("#66FBBF24"));
+                mGlowPaint.setStrokeWidth(dpf(2.6f));
+                canvas.drawArc(mBarRect, deg, 72f, false, mGlowPaint);
+                canvas.drawArc(mBarRect, deg + 180f, 72f, false, mGlowPaint);
+
+                mGlowPaint.setColor(Color.parseColor("#44F59E0B"));
+                mGlowPaint.setStrokeWidth(dpf(1.8f));
+                canvas.drawArc(mBarRect, deg + 90f, 45f, false, mGlowPaint);
+                canvas.drawArc(mBarRect, deg + 270f, 45f, false, mGlowPaint);
+            }
+
             if (isDizzy || isFainted) {
-                int count = isDizzy ? 3 : 2;
-                float orbitRx = dpf(19f);
-                float orbitRy = dpf(5.5f);
-                float orbitCy = baseHeadCy - dpf(isFainted ? 20f : 23f);
+                int count = isDizzy ? 5 : 2;
+                float orbitRx = dpf(isDizzy ? 23f : 19f);
+                float orbitRy = dpf(isDizzy ? 8.5f : 5.5f);
+                float orbitCy = baseHeadCy - dpf(isFainted ? 20f : 22f);
                 int starAlpha = isDizzy ? 255 : 190;
                 mStarPaint.setColor(Color.argb(starAlpha, 251, 191, 36));
                 for (int i = 0; i < count; i++) {
-                    double angle = mDizzyPhase + (2.0 * Math.PI * i / count);
+                    double angle = mDizzyPhase * (isDizzy ? 1.8 : 1.0) + (2.0 * Math.PI * i / count);
                     float sx = cx + (float) Math.cos(angle) * orbitRx;
                     float sy = orbitCy + (float) Math.sin(angle) * orbitRy;
-                    float sr = dpf(isDizzy ? 3.8f : 3.0f);
+                    float sr = dpf(isDizzy ? 4.2f : 3.0f);
                     drawMiniStar(canvas, sx, sy, sr);
                 }
             }
@@ -1130,11 +1145,11 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
         private void drawSpiralEye(Canvas canvas, float ex, float ey, float phase) {
             mPath.reset();
-            final int steps = 18;
+            final int steps = 24;
             for (int i = 0; i <= steps; i++) {
                 float t = i / (float) steps;
-                float ang = phase + t * (float) (Math.PI * 3.8);
-                float rr = dpf(0.8f + t * 3.6f);
+                float ang = phase + t * (float) (Math.PI * 4.2);
+                float rr = dpf(0.9f + t * 4.2f);
                 float px = ex + (float) Math.cos(ang) * rr;
                 float py = ey + (float) Math.sin(ang) * rr;
                 if (i == 0) mPath.moveTo(px, py);
@@ -1181,16 +1196,34 @@ public final class FloatingTerminalService extends Service implements Choreograp
             }
         } catch (Exception ignored) {}
 
-        startDizzySpin(900);
-        // Wobble head while dizzy
-        animateTiltTo(0f, -14f, 14f, -10f, 10f, 0f, 760);
+        startDizzySpin(420);
 
-        mMainHandler.postDelayed(mEnterFaintRunnable, 820);
+        // Full 3x360° fidget-spinner rotation with centrifugal antenna whip!
+        if (mFaintTiltAnimator != null) mFaintTiltAnimator.cancel();
+        mFaintTiltAnimator = ValueAnimator.ofFloat(0f, 1080f);
+        mFaintTiltAnimator.setDuration(1450);
+        mFaintTiltAnimator.setInterpolator(new DecelerateInterpolator(1.2f));
+        mFaintTiltAnimator.addUpdateListener(a -> {
+            if (mRobotView != null) {
+                float angle = (float) a.getAnimatedValue();
+                mRobotView.setTiltDeg(angle);
+                float whip = (float) Math.sin(Math.toRadians(angle * 0.5f)) * 8.0f;
+                mRobotView.setAntennaBend(whip);
+            }
+        });
+        mFaintTiltAnimator.start();
+
+        mMainHandler.postDelayed(mEnterFaintRunnable, 1500);
     }
 
     private void enterFaintPhase() {
         if (!mKnockedOut || mRobotView == null) return;
         mExpression = EXPR_FAINT;
+        // Normalize rotation modulo 360 so faint flop never unwinds 3 spins backwards!
+        float norm = mRobotView.mTiltDeg % 360f;
+        if (norm > 180f) norm -= 360f;
+        mRobotView.setTiltDeg(norm);
+
         startDizzySpin(2400); // Slower orbiting stars while knocked out
 
         // Sideways limp head flop + drooping antenna!
