@@ -741,14 +741,14 @@ public final class FloatingTerminalService extends Service implements Choreograp
             float breathFloatY = isFainted ? dpf(2.5f) : (mBreath - 0.5f) * dpf(2.2f);
             float cy = baseHeadCy + breathFloatY - dpf(mHopY);
 
-            float headW = dpf(46f);
-            float headH = dpf(36f);
-            float headR = dpf(14.5f);
+            float headRadius = dpf(22f);
+            float headW = headRadius * 2f;
+            float headH = headRadius * 2f;
 
             if (!mShaderReady) {
                 mHeadPaint.setShader(new LinearGradient(
-                    0f, baseHeadCy - headH / 2f, 0f, baseHeadCy + headH / 2f,
-                    new int[]{Color.parseColor("#FF2E3545"), Color.parseColor("#FF151922"), Color.parseColor("#FF0B0E14")},
+                    0f, baseHeadCy - headRadius, 0f, baseHeadCy + headRadius,
+                    new int[]{Color.parseColor("#FF333B4D"), Color.parseColor("#FF151922"), Color.parseColor("#FF0B0E14")},
                     new float[]{0f, 0.55f, 1f},
                     Shader.TileMode.CLAMP
                 ));
@@ -840,62 +840,60 @@ public final class FloatingTerminalService extends Service implements Choreograp
             canvas.drawCircle(antTipX, antTipY, bulbR, mBulbPaint);
             canvas.drawCircle(antTipX - dpf(1f), antTipY - dpf(1f), dpf(0.95f), mSparklePaint);
 
-            // 2. Cute Side Ear Pods
-            float earW = dpf(4.6f);
-            float earH = dpf(14.5f);
+            // 2. Cute Side Ear Pods snugly hugging the round sphere
+            float earW = dpf(4.4f);
+            float earH = dpf(12.5f);
             mEarPaint.setColor(Color.parseColor("#FF252C3B"));
-            mEarRect.set(cx - headW / 2f - earW + dpf(1.5f), cy - earH / 2f,
-                cx - headW / 2f + dpf(1.5f), cy + earH / 2f);
-            canvas.drawRoundRect(mEarRect, dpf(2.3f), dpf(2.3f), mEarPaint);
-            mEarRect.set(cx + headW / 2f - dpf(1.5f), cy - earH / 2f,
-                cx + headW / 2f + earW - dpf(1.5f), cy + earH / 2f);
-            canvas.drawRoundRect(mEarRect, dpf(2.3f), dpf(2.3f), mEarPaint);
+            mEarRect.set(cx - headRadius - earW + dpf(2.4f), cy - earH / 2f,
+                cx - headRadius + dpf(2.4f), cy + earH / 2f);
+            canvas.drawRoundRect(mEarRect, dpf(2.2f), dpf(2.2f), mEarPaint);
+            mEarRect.set(cx + headRadius - dpf(2.4f), cy - earH / 2f,
+                cx + headRadius + earW - dpf(2.4f), cy + earH / 2f);
+            canvas.drawRoundRect(mEarRect, dpf(2.2f), dpf(2.2f), mEarPaint);
 
             mBulbPaint.setColor(accent);
             canvas.drawRoundRect(
-                cx - headW / 2f - dpf(1.6f), cy - dpf(3.5f),
-                cx - headW / 2f - dpf(0.4f), cy + dpf(3.5f),
+                cx - headRadius - dpf(0.8f), cy - dpf(3.2f),
+                cx - headRadius + dpf(0.4f), cy + dpf(3.2f),
                 dpf(0.6f), dpf(0.6f), mBulbPaint);
             canvas.drawRoundRect(
-                cx + headW / 2f + dpf(0.4f), cy - dpf(3.5f),
-                cx + headW / 2f + dpf(1.6f), cy + dpf(3.5f),
+                cx + headRadius - dpf(0.4f), cy - dpf(3.2f),
+                cx + headRadius + dpf(0.8f), cy + dpf(3.2f),
                 dpf(0.6f), dpf(0.6f), mBulbPaint);
 
-            // 3. Head Shell + Rim Glow
-            mHeadRect.set(cx - headW / 2f, cy - headH / 2f, cx + headW / 2f, cy + headH / 2f);
+            // 3. Pure Round Circle Robot Head Shell + Rim Glow
             if ((mState != STATE_IDLE || isDizzy) && !isFainted) {
                 mGlowPaint.setColor(glowSoft);
                 mGlowPaint.setStrokeWidth(dpf(6.5f));
-                canvas.drawRoundRect(mHeadRect, headR, headR, mGlowPaint);
+                canvas.drawCircle(cx, cy, headRadius, mGlowPaint);
             }
-            canvas.drawRoundRect(mHeadRect, headR, headR, mHeadPaint);
+            canvas.drawCircle(cx, cy, headRadius, mHeadPaint);
 
             mHeadRimPaint.setColor((mState == STATE_IDLE && !isDizzy && !isFainted) ? Color.parseColor("#44FFFFFF") : rimColor);
             mHeadRimPaint.setStrokeWidth(dpf((mState == STATE_IDLE && !isDizzy) ? 1.1f : 1.7f));
-            canvas.drawRoundRect(mHeadRect, headR, headR, mHeadRimPaint);
+            canvas.drawCircle(cx, cy, headRadius, mHeadRimPaint);
 
-            mHeadRimPaint.setColor(Color.parseColor("#2AFFFFFF"));
-            mHeadRimPaint.setStrokeWidth(dpf(0.9f));
-            canvas.drawLine(cx - dpf(12f), cy - headH / 2f + dpf(1.8f),
-                cx + dpf(12f), cy - headH / 2f + dpf(1.8f), mHeadRimPaint);
+            // Subtle curved specular crown highlight on top of spherical head
+            mHeadRimPaint.setColor(Color.parseColor("#2EFFFFFF"));
+            mHeadRimPaint.setStrokeWidth(dpf(1.0f));
+            float hiR = headRadius - dpf(1.8f);
+            mHeadRect.set(cx - hiR, cy - hiR, cx + hiR, cy + hiR);
+            canvas.drawArc(mHeadRect, -128f, 76f, false, mHeadRimPaint);
 
-            // 4. Glossy OLED Visor
-            float visorW = dpf(37f);
-            float visorH = dpf(24.5f);
-            float visorR = dpf(9.5f);
-            mVisorRect.set(cx - visorW / 2f, cy - visorH / 2f + dpf(0.5f),
-                cx + visorW / 2f, cy + visorH / 2f + dpf(0.5f));
-            canvas.drawRoundRect(mVisorRect, visorR, visorR, mVisorPaint);
+            // 4. Round Glossy OLED Visor Face Screen
+            float visorRadius = dpf(17.2f);
+            float visorCy = cy + dpf(0.5f);
+            canvas.drawCircle(cx, visorCy, visorRadius, mVisorPaint);
 
             canvas.save();
             mPath.reset();
-            mPath.addRoundRect(mVisorRect, visorR, visorR, Path.Direction.CW);
+            mPath.addCircle(cx, visorCy, visorRadius, Path.Direction.CW);
             canvas.clipPath(mPath);
             mSheenPath.reset();
-            mSheenPath.moveTo(mVisorRect.left - dpf(2f), mVisorRect.top + dpf(11f));
-            mSheenPath.lineTo(mVisorRect.left + dpf(13f), mVisorRect.top - dpf(2f));
-            mSheenPath.lineTo(mVisorRect.left + dpf(20f), mVisorRect.top - dpf(2f));
-            mSheenPath.lineTo(mVisorRect.left + dpf(2f), mVisorRect.top + dpf(15f));
+            mSheenPath.moveTo(cx - visorRadius - dpf(2f), visorCy - dpf(1f));
+            mSheenPath.lineTo(cx - dpf(2f), visorCy - visorRadius - dpf(2f));
+            mSheenPath.lineTo(cx + dpf(6f), visorCy - visorRadius - dpf(2f));
+            mSheenPath.lineTo(cx - visorRadius - dpf(2f), visorCy + dpf(7f));
             mSheenPath.close();
             canvas.drawPath(mSheenPath, mSheenPaint);
             canvas.restore();
