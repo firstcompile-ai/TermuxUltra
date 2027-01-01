@@ -7,8 +7,15 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.os.BatteryManager;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -96,6 +103,8 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private static final int EXPR_SLEEPY = 8;
     private static final int EXPR_DIZZY = 9;
     private static final int EXPR_FAINT = 10;
+    private static final int EXPR_CHARGING = 11;
+    private static final int EXPR_TIRED = 12;
 
     // Synthesized sound IDs
     private static final int SND_BOUNCE = 1;
@@ -104,6 +113,9 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private static final int SND_WAKE = 4;
     private static final int SND_DONE = 5;
     private static final int SND_ERROR = 6;
+    private static final int SND_CHARGE = 7;
+    private static final int SND_UNPLUG = 8;
+    private static final int SND_PEEK = 9;
 
     private static final int COLOR_BLUE = Color.parseColor("#FF60A5FA");
     private static final int COLOR_CYAN = Color.parseColor("#FF67E8F9");
@@ -116,8 +128,11 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private static final long IDLE_DONE_NORMAL_MS = 4500L;
     private static final long IDLE_DONE_TUI_MS = 12000L;
     private static final long SLEEPY_AFTER_IDLE_MS = 45000L;
+    private static final long EDGE_PEEK_AFTER_IDLE_MS = 25000L;
     private static final float HARD_SLAM_SPEED = 1480f;
     private static final long BOUNCE_COMBO_WINDOW_MS = 1800L;
+    private static final float SHAKE_G_THRESHOLD = 2.35f;
+    private static final long SHAKE_WINDOW_MS = 950L;
 
     private static final Pattern ANSI_PATTERN = Pattern.compile("\\x1B\\[[0-9;?]*[ -/]*[@-~]");
     private static final Pattern JUNK_CHARS_PATTERN = Pattern.compile("[\\u2800-\\u28FF\\u2500-\\u257F\\u2580-\\u259F\\u25A0-\\u25FF\\u2502\\u2503\\u256D-\\u2570]+");
@@ -159,6 +174,23 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private ExecutorService mAudioExecutor;
     private boolean mSoundEnabled = true;
 
+    // Smart Edge-Peek state
+    private boolean mEdgePeeking = false;
+    private boolean mPeekOnLeft = false;
+    private float mPrePeekX = 0f;
+    private ValueAnimator mPeekSlideAnimator;
+
+    // Real phone sensors (accelerometer shake + charger/battery reactions)
+    private SensorManager mSensorManager;
+    private Sensor mAccelerometer;
+    private SensorEventListener mShakeListener;
+    private long mLastShakeSpikeMs = 0L;
+    private int mShakeSpikeCount = 0;
+    private boolean mReceiverRegistered = false;
+    private boolean mIsCharging = false;
+    private boolean mLowBattery = false;
+    private BroadcastReceiver mPowerReceiver;
+
     // Robot mood & expression state
     private int mState = STATE_IDLE;
     private int mExpression = EXPR_NORMAL;
@@ -190,6 +222,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private final Runnable mGoSleepyRunnable = this::enterSleepyMode;
     private final Runnable mEnterFaintRunnable = this::enterFaintPhase;
     private final Runnable mWakeFromFaintRunnable = this::wakeUpFromKnockout;
+    private final Runnable mEdgePeekRunnable = this::enterEdgePeek;
 
     public static void setTargetSession(@Nullable TerminalSession session) {
         sTargetSession = session;
@@ -299,6 +332,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
         if (mRobotView == null) {
             buildOverlays();
             startOrganicLife();
+            registerPhoneSensors();
             playSound(SND_WAKE);
         }
         if (sTargetSession != null) {
@@ -315,6 +349,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
             if (mRobotView == null) {
                 buildOverlays();
                 startOrganicLife();
+                registerPhoneSensors();
             }
         }
     }
@@ -461,6 +496,16 @@ public final class FloatingTerminalService extends Service implements Choreograp
                 short[] n2 = sweepTone(sr, 200f, 165f, 130, 0.22f, true);
                 return concat(concat(n1, gap), n2);
             }
+            case SND_CHARGE: {
+                short[] n1 = sweepTone(sr, 440f, 554.37f, 75, 0.22f, false);
+                short[] n2 = sweepTone(sr, 554.37f, 659.25f, 75, 0.24f, false);
+                short[] n3 = sweepTone(sr, 659.25f, 880f, 160, 0.25f, false);
+                return concat(concat(n1, n2), n3);
+            }
+            case SND_UNPLUG:
+                return sweepTone(sr, 520f, 310f, 95, 0.18f, false);
+            case SND_PEEK:
+                return sweepTone(sr, 620f, 820f, 55, 0.15f, false);
             default:
                 return null;
         }
@@ -721,6 +766,10 @@ public final class FloatingTerminalService extends Service implements Choreograp
                 accent = COLOR_AMBER;
                 eyeColor = COLOR_AMBER;
                 rimColor = COLOR_AMBER;
+            } else if (mExpression == EXPR_CHARGING) {
+                accent = COLOR_CYAN;
+                eyeColor = COLOR_GREEN;
+                rimColor = COLOR_CYAN;
             } else if (mState == STATE_RUNNING) {
                 accent = (mExpression == EXPR_SCANNING) ? COLOR_CYAN : COLOR_BLUE;
                 eyeColor = accent;
@@ -733,10 +782,14 @@ public final class FloatingTerminalService extends Service implements Choreograp
                 accent = COLOR_RED;
                 eyeColor = COLOR_RED;
                 rimColor = COLOR_RED;
+            } else if (mLowBattery && !mIsCharging) {
+                accent = COLOR_AMBER;
+                eyeColor = Color.parseColor("#CCFBBF24");
+                rimColor = Color.parseColor("#88FBBF24");
             } else {
-                accent = COLOR_GREEN;
+                accent = mIsCharging ? COLOR_CYAN : COLOR_GREEN;
                 eyeColor = (mExpression == EXPR_SLEEPY) ? Color.parseColor("#99A7F3D0") : COLOR_MINT_EYE;
-                rimColor = Color.parseColor("#55FFFFFF");
+                rimColor = mIsCharging ? Color.parseColor("#8867E8F9") : Color.parseColor("#55FFFFFF");
             }
 
             int glowSoft = Color.argb(42, Color.red(accent), Color.green(accent), Color.blue(accent));
@@ -858,8 +911,9 @@ public final class FloatingTerminalService extends Service implements Choreograp
             mEyeGlowPaint.setColor(Color.argb(66, Color.red(eyeColor), Color.green(eyeColor), Color.blue(eyeColor)));
             mMouthPaint.setColor(eyeColor);
 
-            if (mExpression == EXPR_HAPPY || mExpression == EXPR_WINK) {
-                mBlushPaint.setColor(mExpression == EXPR_HAPPY ? Color.parseColor("#554ADE80") : COLOR_BLUSH_HAPPY);
+            if (mExpression == EXPR_HAPPY || mExpression == EXPR_WINK || mExpression == EXPR_CHARGING) {
+                mBlushPaint.setColor(mExpression == EXPR_HAPPY ? Color.parseColor("#554ADE80")
+                    : (mExpression == EXPR_CHARGING ? Color.parseColor("#5567E8F9") : COLOR_BLUSH_HAPPY));
                 canvas.drawOval(leftCx - dpf(5.2f), faceY + dpf(4.4f), leftCx + dpf(1.0f), faceY + dpf(7.2f), mBlushPaint);
                 canvas.drawOval(rightCx - dpf(1.0f), faceY + dpf(4.4f), rightCx + dpf(5.2f), faceY + dpf(7.2f), mBlushPaint);
             }
@@ -877,10 +931,16 @@ public final class FloatingTerminalService extends Service implements Choreograp
                 drawSpiralEye(canvas, leftCx, faceY, mDizzyPhase);
                 drawSpiralEye(canvas, rightCx, faceY, -mDizzyPhase * 1.15f);
 
-            } else if (mExpression == EXPR_HAPPY) {
+            } else if (mExpression == EXPR_HAPPY || mExpression == EXPR_CHARGING) {
                 mMouthPaint.setStrokeWidth(dpf(2.5f));
                 drawHappyArcEye(canvas, leftCx, faceY);
                 drawHappyArcEye(canvas, rightCx, faceY);
+
+            } else if (mExpression == EXPR_TIRED) {
+                // Low-battery weak half-lidded eyes
+                float eh = Math.max(dpf(1.5f), dpf(3.6f) * mBlinkScale);
+                drawExpressivePillEye(canvas, leftCx, faceY + dpf(1.2f), dpf(6.0f), eh, false);
+                drawExpressivePillEye(canvas, rightCx, faceY + dpf(1.2f), dpf(6.0f), eh, false);
 
             } else if (mExpression == EXPR_WINK) {
                 drawExpressivePillEye(canvas, leftCx, faceY, dpf(6.2f), dpf(7.8f), true);
@@ -940,11 +1000,19 @@ public final class FloatingTerminalService extends Service implements Choreograp
                 float oy = (float) Math.sin(mDizzyPhase * 2f) * dpf(1.1f);
                 canvas.drawCircle(cx, mouthY + oy, dpf(2.2f), mMouthPaint);
 
-            } else if (mExpression == EXPR_HAPPY) {
+            } else if (mExpression == EXPR_HAPPY || mExpression == EXPR_CHARGING) {
                 mMouthPaint.setStrokeWidth(dpf(1.9f));
                 mPath.reset();
                 mPath.moveTo(cx - dpf(6.2f), mouthY - dpf(1.2f));
                 mPath.quadTo(cx, mouthY + dpf(4.8f), cx + dpf(6.2f), mouthY - dpf(1.2f));
+                canvas.drawPath(mPath, mMouthPaint);
+
+            } else if (mExpression == EXPR_TIRED) {
+                // Low-battery droopy flat mouth
+                mMouthPaint.setStrokeWidth(dpf(1.6f));
+                mPath.reset();
+                mPath.moveTo(cx - dpf(3.8f), mouthY + dpf(1.4f));
+                mPath.quadTo(cx, mouthY - dpf(0.6f), cx + dpf(3.8f), mouthY + dpf(1.4f));
                 canvas.drawPath(mPath, mMouthPaint);
 
             } else if (mExpression == EXPR_SURPRISED) {
@@ -1001,6 +1069,22 @@ public final class FloatingTerminalService extends Service implements Choreograp
             }
 
             canvas.restore();
+
+            // 5b. Subtle vector lightning bolt badge beside antenna bulb when charging!
+            if (mIsCharging && !isFainted) {
+                float bx = cx + dpf(10.5f);
+                float by = antTipY + dpf(1.0f);
+                mStarPaint.setColor(mExpression == EXPR_CHARGING ? COLOR_CYAN : Color.parseColor("#DDE0F2FE"));
+                mStarPath.reset();
+                mStarPath.moveTo(bx + dpf(1.2f), by - dpf(4.2f));
+                mStarPath.lineTo(bx - dpf(2.2f), by + dpf(0.4f));
+                mStarPath.lineTo(bx + dpf(0.2f), by + dpf(0.4f));
+                mStarPath.lineTo(bx - dpf(1.2f), by + dpf(4.4f));
+                mStarPath.lineTo(bx + dpf(2.4f), by - dpf(0.4f));
+                mStarPath.lineTo(bx, by - dpf(0.4f));
+                mStarPath.close();
+                canvas.drawPath(mStarPath, mStarPaint);
+            }
 
             // 6. Orbiting glowing cartoon stars above head while dizzy or fainted!
             if (isDizzy || isFainted) {
@@ -1220,9 +1304,190 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
     private void resetSleepTimer() {
         mMainHandler.removeCallbacks(mGoSleepyRunnable);
+        mMainHandler.removeCallbacks(mEdgePeekRunnable);
         if (mState == STATE_IDLE && !mKnockedOut) {
+            mMainHandler.postDelayed(mEdgePeekRunnable, EDGE_PEEK_AFTER_IDLE_MS);
             mMainHandler.postDelayed(mGoSleepyRunnable, SLEEPY_AFTER_IDLE_MS);
         }
+    }
+
+    // ==================== Smart Edge-Peek Hide ====================
+
+    private void enterEdgePeek() {
+        if (mEdgePeeking || mState != STATE_IDLE || mDragging || mPhysicsRunning || mKnockedOut || mRobotView == null) {
+            return;
+        }
+        mEdgePeeking = true;
+        mPrePeekX = mPosX;
+        mPeekOnLeft = (mPosX + mWindowSizePx / 2f) < (mScreenW / 2f);
+        float targetX = mPeekOnLeft ? (-mWindowSizePx * 0.44f) : (mScreenW - mWindowSizePx * 0.56f);
+        float peekTilt = mPeekOnLeft ? 15f : -15f;
+
+        animatePeekX(targetX, 380);
+        animateSingleTilt(peekTilt, 380);
+        mRobotView.animate().alpha(0.72f).setDuration(320).start();
+    }
+
+    private void exitEdgePeek(boolean withSound) {
+        mMainHandler.removeCallbacks(mEdgePeekRunnable);
+        if (!mEdgePeeking || mRobotView == null) return;
+        mEdgePeeking = false;
+
+        float safeTarget = clamp(mPrePeekX, dp(2), Math.max(dp(2), mScreenW - mWindowSizePx - dp(2)));
+        animatePeekX(safeTarget, 260);
+        animateSingleTilt(0f, 260);
+        mRobotView.animate().alpha(1f).setDuration(180).start();
+        if (withSound) playSound(SND_PEEK);
+    }
+
+    private void animatePeekX(float targetX, long durationMs) {
+        if (mPeekSlideAnimator != null) mPeekSlideAnimator.cancel();
+        float startX = mPosX;
+        mPeekSlideAnimator = ValueAnimator.ofFloat(startX, targetX);
+        mPeekSlideAnimator.setDuration(durationMs);
+        mPeekSlideAnimator.setInterpolator(new OvershootInterpolator(0.9f));
+        mPeekSlideAnimator.addUpdateListener(a -> {
+            mPosX = (float) a.getAnimatedValue();
+            mParams.x = Math.round(mPosX);
+            try {
+                if (mRobotView != null && mWindowManager != null) {
+                    mWindowManager.updateViewLayout(mRobotView, mParams);
+                }
+            } catch (Exception ignored) {}
+        });
+        mPeekSlideAnimator.start();
+    }
+
+    // ==================== Real Phone Sensors (Shake + Charger + Battery) ====================
+
+    private void registerPhoneSensors() {
+        // 1. Accelerometer shake -> dizzy/faint reaction
+        try {
+            mSensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
+            if (mSensorManager != null) {
+                mAccelerometer = mSensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+                if (mAccelerometer != null) {
+                    mShakeListener = new SensorEventListener() {
+                        @Override
+                        public void onSensorChanged(SensorEvent event) {
+                            float x = event.values[0];
+                            float y = event.values[1];
+                            float z = event.values[2];
+                            float gForce = (float) Math.sqrt(x * x + y * y + z * z) / SensorManager.GRAVITY_EARTH;
+                            if (gForce > SHAKE_G_THRESHOLD) {
+                                long now = SystemClock.uptimeMillis();
+                                if (now - mLastShakeSpikeMs < SHAKE_WINDOW_MS) {
+                                    mShakeSpikeCount++;
+                                } else {
+                                    mShakeSpikeCount = 1;
+                                }
+                                mLastShakeSpikeMs = now;
+                                if (mShakeSpikeCount >= 2 && !mKnockedOut) {
+                                    mShakeSpikeCount = 0;
+                                    mMainHandler.post(() -> {
+                                        exitEdgePeek(false);
+                                        triggerKnockout();
+                                    });
+                                }
+                            }
+                        }
+
+                        @Override
+                        public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+                    };
+                    mSensorManager.registerListener(mShakeListener, mAccelerometer, SensorManager.SENSOR_DELAY_UI);
+                }
+            }
+        } catch (Exception ignored) {}
+
+        // 2. Charger & Battery level reactions (zero runtime permission needed!)
+        try {
+            Intent sticky = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            updateBatteryState(sticky);
+
+            if (!mReceiverRegistered) {
+                mPowerReceiver = new BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context context, Intent intent) {
+                        if (intent == null || intent.getAction() == null) return;
+                        String action = intent.getAction();
+                        if (Intent.ACTION_POWER_CONNECTED.equals(action)) {
+                            mIsCharging = true;
+                            mLowBattery = false;
+                            onChargerPluggedIn();
+                        } else if (Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
+                            mIsCharging = false;
+                            onChargerUnplugged();
+                        } else if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
+                            updateBatteryState(intent);
+                        }
+                    }
+                };
+                IntentFilter filter = new IntentFilter();
+                filter.addAction(Intent.ACTION_POWER_CONNECTED);
+                filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
+                filter.addAction(Intent.ACTION_BATTERY_CHANGED);
+                registerReceiver(mPowerReceiver, filter);
+                mReceiverRegistered = true;
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void updateBatteryState(@Nullable Intent intent) {
+        if (intent == null) return;
+        int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+        int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+            || status == BatteryManager.BATTERY_STATUS_FULL;
+        mIsCharging = charging;
+        if (level >= 0 && scale > 0) {
+            int pct = (level * 100) / scale;
+            boolean nowLow = (!charging && pct <= 20);
+            if (nowLow != mLowBattery) {
+                mLowBattery = nowLow;
+                if (mState == STATE_IDLE && !mKnockedOut && mExpression != EXPR_CHARGING && mExpression != EXPR_SLEEPY) {
+                    mExpression = mLowBattery ? EXPR_TIRED : EXPR_NORMAL;
+                }
+                if (mRobotView != null) mRobotView.invalidate();
+            }
+        }
+    }
+
+    private void onChargerPluggedIn() {
+        exitEdgePeek(false);
+        if (mKnockedOut) {
+            wakeUpFromKnockout();
+        }
+        if (mState == STATE_IDLE || mState == STATE_DONE) {
+            triggerTempExpr(EXPR_CHARGING, 2800);
+            triggerHappyHop();
+        }
+        playSound(SND_CHARGE);
+        try {
+            if (mRobotView != null) mRobotView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        } catch (Exception ignored) {}
+        resetSleepTimer();
+    }
+
+    private void onChargerUnplugged() {
+        playSound(SND_UNPLUG);
+        if (mRobotView != null) mRobotView.invalidate();
+        resetSleepTimer();
+    }
+
+    private void unregisterPhoneSensors() {
+        try {
+            if (mSensorManager != null && mShakeListener != null) {
+                mSensorManager.unregisterListener(mShakeListener);
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (mReceiverRegistered && mPowerReceiver != null) {
+                unregisterReceiver(mPowerReceiver);
+                mReceiverRegistered = false;
+            }
+        } catch (Exception ignored) {}
     }
 
     private void enterSleepyMode() {
@@ -1234,8 +1499,9 @@ public final class FloatingTerminalService extends Service implements Choreograp
     }
 
     private void wakeIfSleepy() {
+        exitEdgePeek(false);
         if (mExpression == EXPR_SLEEPY && !mKnockedOut) {
-            mExpression = EXPR_NORMAL;
+            mExpression = mLowBattery && !mIsCharging ? EXPR_TIRED : EXPR_NORMAL;
             animateLook(0f, 0f, 180);
             if (mRobotView != null) mRobotView.invalidate();
         }
@@ -1367,8 +1633,9 @@ public final class FloatingTerminalService extends Service implements Choreograp
     }
 
     private void restoreFromTempExpr() {
-        if (mExpression == EXPR_SURPRISED || mExpression == EXPR_WINK) {
-            mExpression = (mState == STATE_IDLE) ? EXPR_NORMAL : mSavedExpression;
+        if (mExpression == EXPR_SURPRISED || mExpression == EXPR_WINK || mExpression == EXPR_CHARGING) {
+            int idleExpr = (mLowBattery && !mIsCharging) ? EXPR_TIRED : EXPR_NORMAL;
+            mExpression = (mState == STATE_IDLE) ? idleExpr : mSavedExpression;
             animateLook(0f, 0f, 200);
             if (mRobotView != null) mRobotView.invalidate();
         }
@@ -1690,6 +1957,10 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
     private void applyState(int newState, int newExpr, boolean notifyFeedback) {
         mMainHandler.removeCallbacks(mGoSleepyRunnable);
+        mMainHandler.removeCallbacks(mEdgePeekRunnable);
+        if (newState != STATE_IDLE) {
+            exitEdgePeek(false);
+        }
         mState = newState;
         mSavedExpression = newExpr;
         if (mKnockedOut) return; // Don't interrupt knockout animation until wake-up
@@ -1739,9 +2010,10 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
     private void resetToIdle() {
         mState = STATE_IDLE;
-        mSavedExpression = EXPR_NORMAL;
+        int idleExpr = (mLowBattery && !mIsCharging) ? EXPR_TIRED : EXPR_NORMAL;
+        mSavedExpression = idleExpr;
         if (!mKnockedOut) {
-            mExpression = EXPR_NORMAL;
+            mExpression = idleExpr;
             stopTalkAnim();
             animateLook(0f, 0f, 240);
             if (mRobotView != null) mRobotView.invalidate();
@@ -1781,7 +2053,9 @@ public final class FloatingTerminalService extends Service implements Choreograp
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     stopPhysics();
+                    boolean wasPeeking = mEdgePeeking;
                     wakeIfSleepy();
+                    if (wasPeeking) playSound(SND_PEEK);
                     mDragging = true;
                     mMoved = false;
                     mDownTime = System.currentTimeMillis();
@@ -1809,7 +2083,12 @@ public final class FloatingTerminalService extends Service implements Choreograp
                     float dy = e.getRawY() - mStartRawY;
                     float stepX = e.getRawX() - mLastRawX;
                     mLastRawX = e.getRawX();
-                    if (Math.hypot(dx, dy) > dp(8)) mMoved = true;
+                    if (Math.hypot(dx, dy) > dp(8)) {
+                        mMoved = true;
+                        if (mPeekSlideAnimator != null && mPeekSlideAnimator.isRunning()) {
+                            mPeekSlideAnimator.cancel();
+                        }
+                    }
 
                     if (mMoved && !mKnockedOut && mRobotView != null) {
                         mRobotView.setTiltDeg(clamp(stepX * 0.45f, -12f, 12f));
@@ -1911,6 +2190,8 @@ public final class FloatingTerminalService extends Service implements Choreograp
         stopPhysics();
         stopTalkAnim();
         stopDizzySpin();
+        unregisterPhoneSensors();
+        if (mPeekSlideAnimator != null) mPeekSlideAnimator.cancel();
         if (mBreathAnimator != null) mBreathAnimator.cancel();
         if (mBlinkAnimator != null) mBlinkAnimator.cancel();
         if (mGlanceAnimator != null) mGlanceAnimator.cancel();
