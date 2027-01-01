@@ -608,14 +608,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (floatButton != null) {
             floatButton.setOnClickListener(v -> launchFloatingTerminal());
         }
-
-        View jarvisButton = findViewById(R.id.jarvis_button);
-        if (jarvisButton != null) {
-            jarvisButton.setOnClickListener(v -> {
-                getDrawer().closeDrawers();
-                ActivityUtils.startActivity(this, new Intent(this, com.termuxultra.jarvis.ui.JarvisActivity.class));
-            });
-        }
     }
 
     /** Launch draggable, resizable floating mini-terminal overlay attached to the active session. */

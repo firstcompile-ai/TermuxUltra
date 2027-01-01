@@ -48,8 +48,7 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical">
+                    android:orientation="horizontal">
                     <ImageButton
                         android:id="@+id/settings_button"
                         android:layout_width="40dp"
@@ -69,24 +68,6 @@
                         android:scaleType="fitCenter"
                         android:contentDescription="Float window"
                         app:tint="?attr/termuxActivityDrawerImageTint" />
-
-                    <TextView
-                        android:id="@+id/jarvis_button"
-                        android:layout_width="0dp"
-                        android:layout_height="32dp"
-                        android:layout_weight="1"
-                        android:layout_marginStart="6dp"
-                        android:layout_marginEnd="8dp"
-                        android:gravity="center"
-                        android:text="JARVIS"
-                        android:textColor="#00E676"
-                        android:textSize="11sp"
-                        android:textStyle="bold"
-                        android:fontFamily="monospace"
-                        android:background="@drawable/jarvis_drawer_btn_bg"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:contentDescription="Open JARVIS" />
                 </LinearLayout>
 
                 <ListView
