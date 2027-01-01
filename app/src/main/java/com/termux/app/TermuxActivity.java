@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.view.ContextMenu;
@@ -329,8 +330,19 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (mIsInvalidState) return;
 
-        // Close floating overlay when returning to full-screen Termux Ultra
-        FloatingTerminalService.stopIfRunning(this);
+        // Keep floating bubble alive across app open/close; just sync active session
+        if (FloatingTerminalService.isRunning()) {
+            FloatingTerminalService.setTargetSession(getCurrentSession());
+        } else if (FloatingTerminalService.isBubbleEnabledByUser(this) &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || android.provider.Settings.canDrawOverlays(this))) {
+            FloatingTerminalService.setTargetSession(getCurrentSession());
+            Intent bubbleIntent = new Intent(this, FloatingTerminalService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(bubbleIntent);
+            } else {
+                startService(bubbleIntent);
+            }
+        }
 
         if (mTermuxTerminalSessionActivityClient != null)
             mTermuxTerminalSessionActivityClient.onResume();
@@ -615,6 +627,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             return;
         }
 
+        // Manual toggle if bubble is already active
+        if (FloatingTerminalService.isRunning()) {
+            getDrawer().closeDrawers();
+            FloatingTerminalService.hideManually(this);
+            showToast("Floating bubble hidden", false);
+            return;
+        }
+
         TerminalSession currentSession = getCurrentSession();
         if (currentSession == null) {
             showToast("No active terminal session", false);
@@ -623,7 +643,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         getDrawer().closeDrawers();
         FloatingTerminalService.setTargetSession(currentSession);
-        startService(new Intent(this, FloatingTerminalService.class));
+        Intent bubbleIntent = new Intent(this, FloatingTerminalService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(bubbleIntent);
+        } else {
+            startService(bubbleIntent);
+        }
         moveTaskToBack(true);
     }
 
@@ -701,7 +726,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         menu.add(Menu.NONE, CONTEXT_MENU_RESET_TERMINAL_ID, Menu.NONE, R.string.action_reset_terminal);
         menu.add(Menu.NONE, CONTEXT_MENU_KILL_PROCESS_ID, Menu.NONE, getResources().getString(R.string.action_kill_process, getCurrentSession().getPid())).setEnabled(currentSession.isRunning());
         menu.add(Menu.NONE, CONTEXT_MENU_STYLING_ID, Menu.NONE, R.string.action_style_terminal);
-        menu.add(Menu.NONE, CONTEXT_MENU_FLOAT_WINDOW_ID, Menu.NONE, "Float bubble");
+        menu.add(Menu.NONE, CONTEXT_MENU_FLOAT_WINDOW_ID, Menu.NONE,
+            FloatingTerminalService.isRunning() ? "Hide bubble" : "Float bubble");
         menu.add(Menu.NONE, CONTEXT_MENU_TOGGLE_KEEP_SCREEN_ON, Menu.NONE, R.string.action_toggle_keep_screen_on).setCheckable(true).setChecked(mPreferences.shouldKeepScreenOn());
         menu.add(Menu.NONE, CONTEXT_MENU_HELP_ID, Menu.NONE, R.string.action_open_help);
         menu.add(Menu.NONE, CONTEXT_MENU_SETTINGS_ID, Menu.NONE, R.string.action_open_settings);

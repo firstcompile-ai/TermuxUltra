@@ -199,7 +199,8 @@
 
         <service
             android:name=".app.FloatingTerminalService"
-            android:exported="false" />
+            android:exported="false"
+            android:stopWithTask="false" />
 
         <service
             android:name=".app.RunCommandService"

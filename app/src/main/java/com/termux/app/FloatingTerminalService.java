@@ -3,6 +3,10 @@ package com.termux.app;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -54,6 +58,10 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
     private static final String LOG_TAG = "FloatingTerminalService";
     public static final String ACTION_CLOSE = "com.termuxultra.free.ACTION_CLOSE_FLOAT";
+    private static final String PREFS_NAME = "termux_ultra_bubble_prefs";
+    private static final String KEY_BUBBLE_ENABLED = "bubble_enabled";
+    private static final String NOTIFICATION_CHANNEL_ID = "termux_ultra_bubble_channel";
+    private static final int NOTIFICATION_ID = 1340;
 
     private static final int STATE_IDLE = 0;
     private static final int STATE_RUNNING = 1;
@@ -141,12 +149,48 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
     public static void setTargetSession(@Nullable TerminalSession session) {
         sTargetSession = session;
+        final FloatingTerminalService svc = sInstance;
+        if (svc != null && session != null) {
+            svc.mMainHandler.post(svc::scheduleStatusParse);
+        }
+    }
+
+    public static boolean isRunning() {
+        return sInstance != null;
+    }
+
+    public static boolean isBubbleEnabledByUser(Context context) {
+        if (context == null) return false;
+        return context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(KEY_BUBBLE_ENABLED, false);
+    }
+
+    private static void setBubbleEnabledByUser(Context context, boolean enabled) {
+        if (context == null) return;
+        context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .edit().putBoolean(KEY_BUBBLE_ENABLED, enabled).apply();
+    }
+
+    public static void hideManually(Context context) {
+        if (context == null) return;
+        setBubbleEnabledByUser(context, false);
+        try {
+            Intent closeIntent = new Intent(context, FloatingTerminalService.class);
+            closeIntent.setAction(ACTION_CLOSE);
+            context.startService(closeIntent);
+        } catch (Exception ignored) {
+            stopIfRunning(context);
+        }
     }
 
     public static void notifyTextChanged(@Nullable final TerminalSession changedSession) {
         final FloatingTerminalService svc = sInstance;
         if (svc == null || changedSession == null) return;
-        if (sTargetSession != changedSession) return;
+        if (sTargetSession == null) {
+            sTargetSession = changedSession;
+        } else if (sTargetSession != changedSession) {
+            return;
+        }
         svc.mMainHandler.post(svc::scheduleStatusParse);
     }
 
@@ -167,28 +211,106 @@ public final class FloatingTerminalService extends Service implements Choreograp
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_CLOSE.equals(intent.getAction())) {
+            dismissByUser();
+            return START_NOT_STICKY;
+        }
+
+        // If Android restarted us with null intent after user already hid the bubble, stay stopped
+        if (intent == null && !isBubbleEnabledByUser(this)) {
             stopSelf();
             return START_NOT_STICKY;
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            setBubbleEnabledByUser(this, false);
             Toast.makeText(this, "Grant 'Display over other apps' permission first", Toast.LENGTH_LONG).show();
             stopSelf();
             return START_NOT_STICKY;
         }
 
-        if (sTargetSession == null) {
-            Toast.makeText(this, "No active terminal session", Toast.LENGTH_SHORT).show();
-            stopSelf();
-            return START_NOT_STICKY;
-        }
+        setBubbleEnabledByUser(this, true);
+        startBubbleForeground();
 
         sInstance = this;
         if (mBubbleRoot == null) {
             buildOverlays();
         }
-        mMainHandler.postDelayed(this::parseAndUpdateStatus, 140);
-        return START_NOT_STICKY;
+        if (sTargetSession != null) {
+            mMainHandler.postDelayed(this::parseAndUpdateStatus, 140);
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        // Keep floating bubble alive when user closes Termux Ultra from Recents
+        if (isBubbleEnabledByUser(this)) {
+            startBubbleForeground();
+            if (mBubbleRoot == null) {
+                buildOverlays();
+            }
+        }
+    }
+
+    private void startBubbleForeground() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
+                NotificationChannel channel = new NotificationChannel(
+                    NOTIFICATION_CHANNEL_ID,
+                    "Floating Bubble",
+                    NotificationManager.IMPORTANCE_MIN
+                );
+                channel.setDescription("Keeps the Termux Ultra floating status bubble active");
+                channel.setShowBadge(false);
+                channel.enableLights(false);
+                channel.enableVibration(false);
+                channel.setSound(null, null);
+                nm.createNotificationChannel(channel);
+            }
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                piFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+
+            Intent openIntent = new Intent(this, TermuxActivity.class);
+            openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            PendingIntent openPi = PendingIntent.getActivity(this, 101, openIntent, piFlags);
+
+            Intent hideIntent = new Intent(this, FloatingTerminalService.class);
+            hideIntent.setAction(ACTION_CLOSE);
+            PendingIntent hidePi = PendingIntent.getService(this, 102, hideIntent, piFlags);
+
+            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
+                : new Notification.Builder(this);
+
+            builder.setSmallIcon(R.drawable.ic_service_notification)
+                .setContentTitle("Termux Ultra bubble active")
+                .setContentText("Drag bubble to × or tap Hide to remove")
+                .setContentIntent(openPi)
+                .setOngoing(true)
+                .setShowWhen(false)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hide", hidePi);
+
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                builder.setPriority(Notification.PRIORITY_MIN);
+            }
+
+            startForeground(NOTIFICATION_ID, builder.build());
+        } catch (Exception e) {
+            Logger.logError(LOG_TAG, "Failed to start foreground notification: " + e.getMessage());
+        }
+    }
+
+    private void dismissByUser() {
+        setBubbleEnabledByUser(this, false);
+        try {
+            stopForeground(true);
+        } catch (Exception ignored) {}
+        stopSelf();
     }
 
     private int dp(float value) {
@@ -889,10 +1011,10 @@ public final class FloatingTerminalService extends Service implements Choreograp
     }
 
     private void openFullApp() {
+        // Keep the bubble visible while bringing Termux Ultra to front
         Intent i = new Intent(this, TermuxActivity.class);
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         startActivity(i);
-        stopSelf();
     }
 
     private final class CarromTouchListener implements View.OnTouchListener {
@@ -970,7 +1092,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
                     if (mOverDismiss) {
                         mOverDismiss = false;
                         showDismissZone(false);
-                        stopSelf();
+                        dismissByUser();
                         return true;
                     }
                     showDismissZone(false);
