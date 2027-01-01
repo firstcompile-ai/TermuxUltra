@@ -710,6 +710,8 @@ public class TermuxUtils {
                 return TermuxConstants.APK_RELEASE_GOOGLE_PLAYSTORE;
             case TermuxConstants.APK_RELEASE_TERMUX_DEVS_SIGNING_CERTIFICATE_SHA256_DIGEST:
                 return TermuxConstants.APK_RELEASE_TERMUX_DEVS;
+            case "D9BFE910B6D61BBCEE702E2D996F677897F1EEB6D13BE87F2A33415F790FA619":
+                return "Termux Ultra Official";
             default:
                 return "Unknown";
         }

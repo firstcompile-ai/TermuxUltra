@@ -116,12 +116,28 @@ public class SettingsActivity extends AppCompatActivity {
                     new Thread() {
                         @Override
                         public void run() {
-                            String title = "About";
+                            String title = "About Termux Ultra";
 
                             StringBuilder aboutString = new StringBuilder();
+                            aboutString.append("# Termux Ultra\n\n");
+                            aboutString.append("Real native Android terminal emulator with isolated `ultra-proot` environment, ");
+                            aboutString.append("live animated floating AI robot buddy, and direct `agy` permission mode controls.\n\n");
+
+                            aboutString.append("## Developer & Project\n\n");
+                            aboutString.append("- **Developer:** First Compile ([@firstcompile-ai](https://github.com/firstcompile-ai))\n");
+                            aboutString.append("- **Package:** `").append(TermuxConstants.TERMUX_PACKAGE_NAME).append("`\n");
+                            aboutString.append("- **Source Code:** [TermuxUltra](https://github.com/firstcompile-ai/TermuxUltra)\n");
+                            aboutString.append("- **Releases:** [Latest Releases](https://github.com/firstcompile-ai/TermuxUltra/releases)\n");
+                            aboutString.append("- **Issues:** [Report a Bug](https://github.com/firstcompile-ai/TermuxUltra/issues)\n\n");
+
+                            aboutString.append("## Companion Plugins\n\n");
+                            aboutString.append("- [Termux Ultra:API](https://github.com/firstcompile-ai/TermuxUltraAPI)\n");
+                            aboutString.append("- [Termux Ultra:Styling](https://github.com/firstcompile-ai/TermuxUltraStyling)\n\n");
+
                             aboutString.append(TermuxUtils.getAppInfoMarkdownString(context, TermuxUtils.AppInfoMode.TERMUX_AND_PLUGIN_PACKAGES));
                             aboutString.append("\n\n").append(AndroidUtils.getDeviceInfoMarkdownString(context, true));
-                            aboutString.append("\n\n").append(TermuxUtils.getImportantLinksMarkdownString(context));
+                            aboutString.append("\n\n## Credits\n\n");
+                            aboutString.append("Built on top of open-source Termux (GPLv3).");
 
                             String userActionName = UserAction.ABOUT.getName();
 
@@ -144,24 +160,8 @@ public class SettingsActivity extends AppCompatActivity {
         private void configureDonatePreference(@NonNull Context context) {
             Preference donatePreference = findPreference("donate");
             if (donatePreference != null) {
-                String signingCertificateSHA256Digest = PackageUtils.getSigningCertificateSHA256DigestForPackage(context);
-                if (signingCertificateSHA256Digest != null) {
-                    // If APK is a Google Playstore release, then do not show the donation link
-                    // since Termux isn't exempted from the playstore policy donation links restriction
-                    // Check Fund solicitations: https://pay.google.com/intl/en_in/about/policy/
-                    String apkRelease = TermuxUtils.getAPKRelease(signingCertificateSHA256Digest);
-                    if (apkRelease == null || apkRelease.equals(TermuxConstants.APK_RELEASE_GOOGLE_PLAYSTORE_SIGNING_CERTIFICATE_SHA256_DIGEST)) {
-                        donatePreference.setVisible(false);
-                        return;
-                    } else {
-                        donatePreference.setVisible(true);
-                    }
-                }
-
-                donatePreference.setOnPreferenceClickListener(preference -> {
-                    ShareUtils.openUrl(context, TermuxConstants.TERMUX_DONATE_URL);
-                    return true;
-                });
+                // Hide upstream Termux donation link in Termux Ultra builds
+                donatePreference.setVisible(false);
             }
         }
     }

@@ -43,6 +43,7 @@
     <Preference
         app:key="about"
         app:title="@string/about_preference_title"
+        app:summary="Termux Ultra · First Compile (@firstcompile-ai)"
         app:persistent="false"/>
     <!-- app:layout="@layout/preference_markdown_text" -->
 
