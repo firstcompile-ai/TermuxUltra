@@ -39,6 +39,7 @@ import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 
+import com.termux.R;
 import com.termux.shared.logger.Logger;
 import com.termux.terminal.TerminalBuffer;
 import com.termux.terminal.TerminalEmulator;
