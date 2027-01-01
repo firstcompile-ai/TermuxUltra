@@ -1,7 +1,5 @@
 package com.termux.app;
 
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
@@ -9,8 +7,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
@@ -28,8 +26,8 @@ import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
-import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -42,12 +40,15 @@ import com.termux.terminal.TerminalBuffer;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * Playful, 60/120 FPS Carrom-physics floating status bubble (Dynamic Island Circle <-> Pill).
- * Reads real live status directly from the active TerminalSession buffer (zero fake text),
- * supports smooth inertia glide + elastic wall bounce, and a bottom dismiss zone.
+ * Compact 48x48dp Carrom-physics floating circle with a detached dark-glass
+ * thought bubble (2 connecting dots + rounded thought card).
+ *
+ * The main circle never stretches. All status text is parsed directly from
+ * the active TerminalSession buffer (zero fake text).
  */
 public final class FloatingTerminalService extends Service implements Choreographer.FrameCallback {
 
@@ -59,10 +60,15 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private static final int STATE_DONE = 2;
     private static final int STATE_ERROR = 3;
 
-    private static final int COLOR_RING_IDLE = Color.parseColor("#66FFFFFF");
+    private static final int COLOR_BG_GLASS = Color.parseColor("#EB0B0C10");
+    private static final int COLOR_RING_IDLE = Color.parseColor("#59FFFFFF");
     private static final int COLOR_RING_RUNNING = Color.parseColor("#FF60A5FA");
     private static final int COLOR_RING_DONE = Color.parseColor("#FF4ADE80");
     private static final int COLOR_RING_ERROR = Color.parseColor("#FFF87171");
+
+    private static final int COLOR_BORDER_RUNNING = Color.parseColor("#6660A5FA");
+    private static final int COLOR_BORDER_DONE = Color.parseColor("#664ADE80");
+    private static final int COLOR_BORDER_ERROR = Color.parseColor("#73F87171");
 
     private static final Pattern ANSI_PATTERN = Pattern.compile("\\x1B\\[[0-9;?]*[ -/]*[@-~]");
     private static final Pattern JUNK_CHARS_PATTERN = Pattern.compile("[\\u2800-\\u28FF\\u2500-\\u257F\\u2580-\\u259F\\u25A0-\\u25FF]+");
@@ -72,24 +78,40 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
     private WindowManager mWindowManager;
     private WindowManager.LayoutParams mParams;
+    private WindowManager.LayoutParams mThoughtParams;
+    private WindowManager.LayoutParams mDot1Params;
+    private WindowManager.LayoutParams mDot2Params;
     private WindowManager.LayoutParams mDismissParams;
 
-    private LinearLayout mBubbleRoot;
+    // Main circle (fixed 48x48dp — never stretches)
+    private FrameLayout mBubbleRoot;
     private GradientDrawable mBubbleBg;
-    private FrameLayout mIconSlot;
     private TextView mIconView;
+    private View mPulseRipple;
     private View mPulseDot;
-    private TextView mStatusTextView;
 
+    // Detached thought bubble + 2 connector dots (non-touchable)
+    private LinearLayout mThoughtCard;
+    private GradientDrawable mThoughtBg;
+    private TextView mThoughtLabel;
+    private TextView mThoughtText;
+
+    private View mDot1;
+    private GradientDrawable mDot1Bg;
+    private View mDot2;
+    private GradientDrawable mDot2Bg;
+
+    // Bottom dismiss target ("×")
     private FrameLayout mDismissZone;
     private GradientDrawable mDismissBg;
-    private TextView mDismissIcon;
 
     private int mScreenW;
     private int mScreenH;
     private int mMinY;
     private int mMaxY;
     private int mBubbleSizePx;
+    private int mDot1SizePx;
+    private int mDot2SizePx;
 
     // Carrom physics state
     private float mPosX;
@@ -101,19 +123,21 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private boolean mDragging = false;
     private boolean mOverDismiss = false;
 
-    // Morph / status state
+    // Thought / status state
     private int mState = STATE_IDLE;
-    private boolean mExpanded = false;
+    private boolean mThoughtVisible = false;
     private boolean mWasActive = false;
-    private String mLastStatusText = "";
+    private String mActiveText = "";
     private String mLastMeaningfulLine = "";
-    private ValueAnimator mWidthAnimator;
     private ObjectAnimator mPulseAnimator;
+    private ObjectAnimator mRippleScaleX;
+    private ObjectAnimator mRippleScaleY;
+    private ObjectAnimator mRippleAlpha;
 
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private final Runnable mParseRunnable = this::parseAndUpdateStatus;
     private final Runnable mIdleDoneRunnable = this::markDoneIfQuiet;
-    private final Runnable mCollapseRunnable = this::collapseToCircle;
+    private final Runnable mHideThoughtRunnable = this::hideThoughtToIdle;
 
     public static void setTargetSession(@Nullable TerminalSession session) {
         sTargetSession = session;
@@ -161,10 +185,9 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
         sInstance = this;
         if (mBubbleRoot == null) {
-            buildBubbleOverlay();
+            buildOverlays();
         }
-        // Immediately parse current session state on show
-        mMainHandler.postDelayed(this::parseAndUpdateStatus, 120);
+        mMainHandler.postDelayed(this::parseAndUpdateStatus, 140);
         return START_NOT_STICKY;
     }
 
@@ -179,7 +202,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private void buildBubbleOverlay() {
+    private void buildOverlays() {
         mWindowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         if (mWindowManager == null) {
             stopSelf();
@@ -190,15 +213,23 @@ public final class FloatingTerminalService extends Service implements Choreograp
         mScreenW = dm.widthPixels;
         mScreenH = dm.heightPixels;
         mBubbleSizePx = dp(48);
-        mMinY = getStatusBarHeight() + dp(6);
+        mDot1SizePx = dp(6);
+        mDot2SizePx = dp(10);
+        mMinY = getStatusBarHeight() + dp(8);
         mMaxY = mScreenH - mBubbleSizePx - dp(36);
 
         int overlayType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             : WindowManager.LayoutParams.TYPE_PHONE;
 
-        mPosX = mScreenW - mBubbleSizePx - dp(12);
-        mPosY = mScreenH * 0.30f;
+        int nonTouchFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+
+        // 1. Main compact circle (48x48dp — fixed forever)
+        mPosX = mScreenW - mBubbleSizePx - dp(14);
+        mPosY = mScreenH * 0.32f;
 
         mParams = new WindowManager.LayoutParams(
             mBubbleSizePx,
@@ -213,59 +244,116 @@ public final class FloatingTerminalService extends Service implements Choreograp
         mParams.x = Math.round(mPosX);
         mParams.y = Math.round(mPosY);
 
-        // Capsule/circle background
         mBubbleBg = new GradientDrawable();
-        mBubbleBg.setColor(Color.parseColor("#EC0A0A0A"));
-        mBubbleBg.setCornerRadius(dp(24));
-        mBubbleBg.setStroke(dp(1.5f), COLOR_RING_IDLE);
+        mBubbleBg.setShape(GradientDrawable.OVAL);
+        mBubbleBg.setColor(COLOR_BG_GLASS);
+        mBubbleBg.setStroke(dp(1.4f), COLOR_RING_IDLE);
 
-        mBubbleRoot = new LinearLayout(this);
-        mBubbleRoot.setOrientation(LinearLayout.HORIZONTAL);
-        mBubbleRoot.setGravity(Gravity.CENTER_VERTICAL);
+        mBubbleRoot = new FrameLayout(this);
         mBubbleRoot.setBackground(mBubbleBg);
         mBubbleRoot.setElevation(dp(8));
-        mBubbleRoot.setClipChildren(false);
-        mBubbleRoot.setClipToPadding(false);
-
-        // Fixed 48x48 left core (holds ">_", pulse dot, "✓", or "!")
-        mIconSlot = new FrameLayout(this);
-        mBubbleRoot.addView(mIconSlot, new LinearLayout.LayoutParams(mBubbleSizePx, mBubbleSizePx));
 
         mIconView = new TextView(this);
         mIconView.setText(">_");
-        mIconView.setTextColor(Color.parseColor("#FF4ADE80"));
+        mIconView.setTextColor(COLOR_RING_DONE);
         mIconView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         mIconView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         mIconView.setGravity(Gravity.CENTER);
-        mIconSlot.addView(mIconView, new FrameLayout.LayoutParams(
+        mBubbleRoot.addView(mIconView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Pulsing dot for running/thinking state
+        // Breathing concentric ripple for running/thinking state
+        GradientDrawable rippleBg = new GradientDrawable();
+        rippleBg.setShape(GradientDrawable.OVAL);
+        rippleBg.setColor(Color.parseColor("#3360A5FA"));
+        mPulseRipple = new View(this);
+        mPulseRipple.setBackground(rippleBg);
+        mPulseRipple.setVisibility(View.GONE);
+        mBubbleRoot.addView(mPulseRipple, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+
         GradientDrawable dotBg = new GradientDrawable();
         dotBg.setShape(GradientDrawable.OVAL);
         dotBg.setColor(COLOR_RING_RUNNING);
         mPulseDot = new View(this);
         mPulseDot.setBackground(dotBg);
         mPulseDot.setVisibility(View.GONE);
-        FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(dp(12), dp(12), Gravity.CENTER);
-        mIconSlot.addView(mPulseDot, dotLp);
-
-        // Expandable single-line status text
-        mStatusTextView = new TextView(this);
-        mStatusTextView.setTextColor(Color.parseColor("#FFF5F5F5"));
-        mStatusTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        mStatusTextView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        mStatusTextView.setSingleLine(true);
-        mStatusTextView.setEllipsize(TextUtils.TruncateAt.END);
-        mStatusTextView.setPadding(0, 0, dp(16), 0);
-        mStatusTextView.setAlpha(0f);
-        mStatusTextView.setVisibility(View.GONE);
-        mBubbleRoot.addView(mStatusTextView, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        mBubbleRoot.addView(mPulseDot, new FrameLayout.LayoutParams(dp(11), dp(11), Gravity.CENTER));
 
         mBubbleRoot.setOnTouchListener(new CarromTouchListener());
 
-        // Messenger-style bottom dismiss target ("×")
+        // 2. Connector dot 1 (smaller, closer to circle)
+        mDot1Params = new WindowManager.LayoutParams(
+            mDot1SizePx, mDot1SizePx, overlayType, nonTouchFlags, PixelFormat.TRANSLUCENT);
+        mDot1Params.gravity = Gravity.TOP | Gravity.START;
+        mDot1Bg = new GradientDrawable();
+        mDot1Bg.setShape(GradientDrawable.OVAL);
+        mDot1Bg.setColor(COLOR_BG_GLASS);
+        mDot1Bg.setStroke(dp(1f), COLOR_BORDER_RUNNING);
+        mDot1 = new View(this);
+        mDot1.setBackground(mDot1Bg);
+        mDot1.setElevation(dp(6));
+        mDot1.setAlpha(0f);
+        mDot1.setVisibility(View.GONE);
+
+        // 3. Connector dot 2 (larger, closer to thought card)
+        mDot2Params = new WindowManager.LayoutParams(
+            mDot2SizePx, mDot2SizePx, overlayType, nonTouchFlags, PixelFormat.TRANSLUCENT);
+        mDot2Params.gravity = Gravity.TOP | Gravity.START;
+        mDot2Bg = new GradientDrawable();
+        mDot2Bg.setShape(GradientDrawable.OVAL);
+        mDot2Bg.setColor(COLOR_BG_GLASS);
+        mDot2Bg.setStroke(dp(1f), COLOR_BORDER_RUNNING);
+        mDot2 = new View(this);
+        mDot2.setBackground(mDot2Bg);
+        mDot2.setElevation(dp(6));
+        mDot2.setAlpha(0f);
+        mDot2.setVisibility(View.GONE);
+
+        // 4. Detached dark-glass thought card
+        mThoughtParams = new WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            nonTouchFlags,
+            PixelFormat.TRANSLUCENT
+        );
+        mThoughtParams.gravity = Gravity.TOP | Gravity.START;
+
+        mThoughtBg = new GradientDrawable();
+        mThoughtBg.setColor(COLOR_BG_GLASS);
+        mThoughtBg.setCornerRadius(dp(16));
+        mThoughtBg.setStroke(dp(1.1f), COLOR_BORDER_RUNNING);
+
+        mThoughtCard = new LinearLayout(this);
+        mThoughtCard.setOrientation(LinearLayout.VERTICAL);
+        mThoughtCard.setBackground(mThoughtBg);
+        mThoughtCard.setElevation(dp(8));
+        mThoughtCard.setPadding(dp(12), dp(8), dp(12), dp(9));
+        mThoughtCard.setAlpha(0f);
+        mThoughtCard.setVisibility(View.GONE);
+
+        mThoughtLabel = new TextView(this);
+        mThoughtLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        mThoughtLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        mThoughtLabel.setLetterSpacing(0.08f);
+        mThoughtLabel.setSingleLine(true);
+        mThoughtLabel.setTextColor(COLOR_RING_RUNNING);
+        mThoughtCard.addView(mThoughtLabel, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mThoughtText = new TextView(this);
+        mThoughtText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        mThoughtText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        mThoughtText.setTextColor(Color.parseColor("#FFF4F4F5"));
+        mThoughtText.setMaxLines(2);
+        mThoughtText.setEllipsize(TextUtils.TruncateAt.END);
+        mThoughtText.setLineSpacing(dp(1.5f), 1.0f);
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        textLp.topMargin = dp(2);
+        mThoughtCard.addView(mThoughtText, textLp);
+
+        // 5. Bottom dismiss target ("×")
         int dismissSize = dp(58);
         mDismissParams = new WindowManager.LayoutParams(
             dismissSize,
@@ -282,7 +370,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
         mDismissBg = new GradientDrawable();
         mDismissBg.setShape(GradientDrawable.OVAL);
         mDismissBg.setColor(Color.parseColor("#CC141414"));
-        mDismissBg.setStroke(dp(1.5f), Color.parseColor("#AAFFFFFF"));
+        mDismissBg.setStroke(dp(1.4f), Color.parseColor("#AAFFFFFF"));
 
         mDismissZone = new FrameLayout(this);
         mDismissZone.setBackground(mDismissBg);
@@ -291,16 +379,19 @@ public final class FloatingTerminalService extends Service implements Choreograp
         mDismissZone.setScaleY(0.6f);
         mDismissZone.setVisibility(View.GONE);
 
-        mDismissIcon = new TextView(this);
-        mDismissIcon.setText("×");
-        mDismissIcon.setTextColor(Color.WHITE);
-        mDismissIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f);
-        mDismissIcon.setGravity(Gravity.CENTER);
-        mDismissZone.addView(mDismissIcon, new FrameLayout.LayoutParams(
+        TextView dismissIcon = new TextView(this);
+        dismissIcon.setText("×");
+        dismissIcon.setTextColor(Color.WHITE);
+        dismissIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f);
+        dismissIcon.setGravity(Gravity.CENTER);
+        mDismissZone.addView(dismissIcon, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         try {
             mWindowManager.addView(mDismissZone, mDismissParams);
+            mWindowManager.addView(mDot1, mDot1Params);
+            mWindowManager.addView(mDot2, mDot2Params);
+            mWindowManager.addView(mThoughtCard, mThoughtParams);
             mWindowManager.addView(mBubbleRoot, mParams);
         } catch (Exception e) {
             Logger.logError(LOG_TAG, "Failed to add bubble overlay: " + e.getMessage());
@@ -343,7 +434,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
         mLastFrameNs = frameTimeNanos;
         if (dt <= 0f || dt > 0.08f) dt = 0.016f;
 
-        // Smooth carrom-board friction
+        // Smooth carrom-board glide friction
         float damping = (float) Math.pow(0.085, dt);
         mVelX *= damping;
         mVelY *= damping;
@@ -351,12 +442,12 @@ public final class FloatingTerminalService extends Service implements Choreograp
         mPosX += mVelX * dt;
         mPosY += mVelY * dt;
 
-        int maxX = Math.max(dp(4), mScreenW - Math.max(mBubbleSizePx, mParams.width) - dp(4));
+        int maxX = Math.max(dp(6), mScreenW - mBubbleSizePx - dp(6));
         boolean bounced = false;
         final float restitution = 0.62f;
 
-        if (mPosX < dp(4)) {
-            mPosX = dp(4);
+        if (mPosX < dp(6)) {
+            mPosX = dp(6);
             mVelX = Math.abs(mVelX) * restitution;
             bounced = true;
         } else if (mPosX > maxX) {
@@ -394,6 +485,10 @@ public final class FloatingTerminalService extends Service implements Choreograp
             Choreographer.getInstance().postFrameCallback(this);
         } else {
             mPhysicsRunning = false;
+            // Re-show active thought cleanly once the striker settles
+            if (!mDragging && mState != STATE_IDLE && !mActiveText.isEmpty()) {
+                showOrUpdateThought(mState, mActiveText);
+            }
         }
     }
 
@@ -418,13 +513,12 @@ public final class FloatingTerminalService extends Service implements Choreograp
         TerminalBuffer screen = emu.getScreen();
         if (screen == null) return;
 
-        String raw = "";
+        String raw;
         try {
             int rows = emu.mRows;
             int cols = emu.mColumns;
-            if (rows > 0 && cols > 0) {
-                raw = screen.getSelectedText(0, Math.max(0, rows - 20), Math.max(0, cols - 1), rows - 1, false);
-            }
+            if (rows <= 0 || cols <= 0) return;
+            raw = screen.getSelectedText(0, Math.max(0, rows - 20), Math.max(0, cols - 1), rows - 1, false);
         } catch (Exception ignored) {
             return;
         }
@@ -450,7 +544,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
         }
 
         if (bestLine.isEmpty()) return;
-        String lower = bestLine.toLowerCase(java.util.Locale.US);
+        String lower = bestLine.toLowerCase(Locale.US);
 
         boolean looksError = lower.contains("error:") || lower.contains("failed") ||
             lower.contains("exception") || lower.contains("permission denied") ||
@@ -460,30 +554,30 @@ public final class FloatingTerminalService extends Service implements Choreograp
         if (looksError) {
             mWasActive = false;
             mLastMeaningfulLine = bestLine;
-            applyState(STATE_ERROR, bestLine, true);
-            mMainHandler.removeCallbacks(mCollapseRunnable);
-            mMainHandler.postDelayed(mCollapseRunnable, 4500);
+            applyState(STATE_ERROR, bestLine);
+            mMainHandler.removeCallbacks(mHideThoughtRunnable);
+            mMainHandler.postDelayed(mHideThoughtRunnable, 4500);
         } else if (isPromptAtBottom && mWasActive) {
             mWasActive = false;
-            String doneMsg = mLastMeaningfulLine.isEmpty() ? "Done" : "Done · " + mLastMeaningfulLine;
-            applyState(STATE_DONE, doneMsg, true);
-            mMainHandler.removeCallbacks(mCollapseRunnable);
-            mMainHandler.postDelayed(mCollapseRunnable, 3600);
+            String doneMsg = mLastMeaningfulLine.isEmpty() ? bestLine : mLastMeaningfulLine;
+            applyState(STATE_DONE, doneMsg);
+            mMainHandler.removeCallbacks(mHideThoughtRunnable);
+            mMainHandler.postDelayed(mHideThoughtRunnable, 3500);
         } else if (!isPromptAtBottom) {
             mWasActive = true;
             mLastMeaningfulLine = bestLine;
-            applyState(STATE_RUNNING, bestLine, true);
-            mMainHandler.removeCallbacks(mCollapseRunnable);
+            applyState(STATE_RUNNING, bestLine);
+            mMainHandler.removeCallbacks(mHideThoughtRunnable);
         }
     }
 
     private void markDoneIfQuiet() {
         if (!mWasActive) return;
         mWasActive = false;
-        String doneMsg = mLastMeaningfulLine.isEmpty() ? "Done" : "Done · " + mLastMeaningfulLine;
-        applyState(STATE_DONE, doneMsg, true);
-        mMainHandler.removeCallbacks(mCollapseRunnable);
-        mMainHandler.postDelayed(mCollapseRunnable, 3400);
+        String doneMsg = mLastMeaningfulLine.isEmpty() ? "Command finished" : mLastMeaningfulLine;
+        applyState(STATE_DONE, doneMsg);
+        mMainHandler.removeCallbacks(mHideThoughtRunnable);
+        mMainHandler.postDelayed(mHideThoughtRunnable, 3400);
     }
 
     private String cleanTerminalLine(String input) {
@@ -492,7 +586,6 @@ public final class FloatingTerminalService extends Service implements Choreograp
         s = JUNK_CHARS_PATTERN.matcher(s).replaceAll(" ");
         s = s.replace('\t', ' ').replaceAll("\\s{2,}", " ").trim();
         if (s.length() < 2) return "";
-        // Skip pure punctuation separators
         if (s.replaceAll("[-=_*#~.|:;>+\\s]+", "").isEmpty()) return "";
         return s;
     }
@@ -503,11 +596,11 @@ public final class FloatingTerminalService extends Service implements Choreograp
             line.matches("^\\S+\\s*[\\$#]$");
     }
 
-    // ==================== Smooth Circle <-> Pill Morph ====================
+    // ==================== Circle & Thought Bubble Visuals ====================
 
-    private void applyState(int newState, String text, boolean expand) {
+    private void applyState(int newState, String text) {
         mState = newState;
-        mLastStatusText = text == null ? "" : text;
+        mActiveText = text == null ? "" : text;
 
         int ringColor = COLOR_RING_IDLE;
         switch (newState) {
@@ -516,14 +609,16 @@ public final class FloatingTerminalService extends Service implements Choreograp
             case STATE_ERROR: ringColor = COLOR_RING_ERROR; break;
             default: break;
         }
-        mBubbleBg.setStroke(dp(1.5f), ringColor);
+        mBubbleBg.setStroke(dp(1.4f), ringColor);
 
         if (newState == STATE_RUNNING) {
             mIconView.setVisibility(View.GONE);
+            mPulseRipple.setVisibility(View.VISIBLE);
             mPulseDot.setVisibility(View.VISIBLE);
-            startPulseDot();
+            startPulse();
         } else {
-            stopPulseDot();
+            stopPulse();
+            mPulseRipple.setVisibility(View.GONE);
             mPulseDot.setVisibility(View.GONE);
             mIconView.setVisibility(View.VISIBLE);
             if (newState == STATE_DONE) {
@@ -538,100 +633,246 @@ public final class FloatingTerminalService extends Service implements Choreograp
             }
         }
 
-        if (expand && !mDragging && !mLastStatusText.isEmpty()) {
-            expandToPill(mLastStatusText);
+        if (!mDragging && !mPhysicsRunning && !mActiveText.isEmpty() && newState != STATE_IDLE) {
+            showOrUpdateThought(newState, mActiveText);
         }
     }
 
-    private void expandToPill(String text) {
-        if (mBubbleRoot == null || mWindowManager == null) return;
-        mStatusTextView.setText(text);
-        mStatusTextView.setVisibility(View.VISIBLE);
+    private void showOrUpdateThought(int state, String text) {
+        if (mThoughtCard == null || mDot1 == null || mDot2 == null || mWindowManager == null) return;
 
-        // Measure desired pill width
-        int maxPillW = Math.min(dp(260), mScreenW - dp(24));
-        int textMaxW = maxPillW - mBubbleSizePx - dp(16);
-        mStatusTextView.setMaxWidth(textMaxW);
-        mStatusTextView.measure(
-            View.MeasureSpec.makeMeasureSpec(textMaxW, View.MeasureSpec.AT_MOST),
-            View.MeasureSpec.makeMeasureSpec(mBubbleSizePx, View.MeasureSpec.AT_MOST)
+        int borderColor;
+        int accentColor;
+        String label;
+        switch (state) {
+            case STATE_RUNNING:
+                borderColor = COLOR_BORDER_RUNNING;
+                accentColor = COLOR_RING_RUNNING;
+                label = "● THINKING";
+                break;
+            case STATE_DONE:
+                borderColor = COLOR_BORDER_DONE;
+                accentColor = COLOR_RING_DONE;
+                label = "✓ DONE";
+                break;
+            case STATE_ERROR:
+                borderColor = COLOR_BORDER_ERROR;
+                accentColor = COLOR_RING_ERROR;
+                label = "! ERROR";
+                break;
+            default:
+                return;
+        }
+
+        mThoughtBg.setStroke(dp(1.1f), borderColor);
+        mDot1Bg.setStroke(dp(1f), borderColor);
+        mDot2Bg.setStroke(dp(1f), borderColor);
+        mThoughtLabel.setText(label);
+        mThoughtLabel.setTextColor(accentColor);
+
+        String prevText = mThoughtText.getText() == null ? "" : mThoughtText.getText().toString();
+        boolean changed = !text.equals(prevText);
+        mThoughtText.setText(text);
+
+        positionThoughtAndDots();
+
+        if (!mThoughtVisible) {
+            mThoughtVisible = true;
+            mDot1.setVisibility(View.VISIBLE);
+            mDot2.setVisibility(View.VISIBLE);
+            mThoughtCard.setVisibility(View.VISIBLE);
+
+            mDot1.animate().cancel();
+            mDot2.animate().cancel();
+            mThoughtCard.animate().cancel();
+
+            mDot1.setAlpha(0f);
+            mDot1.setScaleX(0.3f);
+            mDot1.setScaleY(0.3f);
+            mDot2.setAlpha(0f);
+            mDot2.setScaleX(0.3f);
+            mDot2.setScaleY(0.3f);
+            mThoughtCard.setAlpha(0f);
+            mThoughtCard.setScaleX(0.76f);
+            mThoughtCard.setScaleY(0.76f);
+
+            mDot1.animate()
+                .alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(170).setStartDelay(0)
+                .setInterpolator(new OvershootInterpolator(1.4f))
+                .start();
+
+            mDot2.animate()
+                .alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(190).setStartDelay(55)
+                .setInterpolator(new OvershootInterpolator(1.3f))
+                .start();
+
+            mThoughtCard.animate()
+                .alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(230).setStartDelay(100)
+                .setInterpolator(new OvershootInterpolator(1.05f))
+                .start();
+        } else if (changed) {
+            // Subtle fresh-thought text slide + fade
+            mThoughtText.animate().cancel();
+            mThoughtText.setAlpha(0.25f);
+            mThoughtText.setTranslationY(dp(4));
+            mThoughtText.animate()
+                .alpha(1f).translationY(0f)
+                .setDuration(190)
+                .setInterpolator(new DecelerateInterpolator())
+                .start();
+        }
+    }
+
+    private void positionThoughtAndDots() {
+        int maxCardW = Math.min(dp(208), mScreenW - dp(24));
+        mThoughtText.setMaxWidth(maxCardW - dp(24));
+        mThoughtCard.measure(
+            View.MeasureSpec.makeMeasureSpec(maxCardW, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(mScreenH / 3, View.MeasureSpec.AT_MOST)
         );
-        int targetW = Math.max(mBubbleSizePx + dp(64), Math.min(maxPillW, mBubbleSizePx + mStatusTextView.getMeasuredWidth() + dp(18)));
+        int cardW = Math.max(dp(96), Math.min(maxCardW, mThoughtCard.getMeasuredWidth()));
+        int cardH = Math.max(dp(44), mThoughtCard.getMeasuredHeight());
 
-        // Keep pill inside right edge
-        if (mPosX + targetW > mScreenW - dp(8)) {
-            mPosX = Math.max(dp(8), mScreenW - targetW - dp(8));
-            mParams.x = Math.round(mPosX);
+        float cx = mPosX + mBubbleSizePx / 2f;
+        float cy = mPosY + mBubbleSizePx / 2f;
+        boolean onLeftHalf = cx < mScreenW / 2f;
+        boolean showBelow = mPosY < (mMinY + cardH + dp(26));
+
+        // Vertical placement of card & dots
+        int cardY;
+        float d1y, d2y;
+        if (showBelow) {
+            cardY = Math.round(mPosY + mBubbleSizePx + dp(22));
+            d1y = mPosY + mBubbleSizePx + dp(3);
+            d2y = mPosY + mBubbleSizePx + dp(10);
+        } else {
+            cardY = Math.round(mPosY - cardH - dp(22));
+            d1y = mPosY - dp(9);
+            d2y = mPosY - dp(20);
         }
+        cardY = Math.round(clamp(cardY, mMinY, Math.max(mMinY, mScreenH - cardH - dp(16))));
 
-        mExpanded = true;
-        animateBubbleWidth(targetW, true);
+        // Horizontal placement (opens away from nearest screen edge)
+        int cardX;
+        float d1x, d2x;
+        if (onLeftHalf) {
+            cardX = Math.round(mPosX + dp(10));
+            d1x = cx + dp(4) - mDot1SizePx / 2f;
+            d2x = cx + dp(14) - mDot2SizePx / 2f;
+        } else {
+            cardX = Math.round(mPosX + mBubbleSizePx - cardW - dp(10));
+            d1x = cx - dp(4) - mDot1SizePx / 2f;
+            d2x = cx - dp(14) - mDot2SizePx / 2f;
+        }
+        cardX = Math.round(clamp(cardX, dp(10), Math.max(dp(10), mScreenW - cardW - dp(10))));
+
+        // Set pivot toward the connecting dots so pop animation springs right out of the circle
+        mThoughtCard.setPivotX(onLeftHalf ? cardW * 0.22f : cardW * 0.78f);
+        mThoughtCard.setPivotY(showBelow ? 0f : cardH);
+
+        mThoughtParams.width = cardW;
+        mThoughtParams.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+        mThoughtParams.x = cardX;
+        mThoughtParams.y = cardY;
+
+        mDot1Params.x = Math.round(clamp(d1x, dp(6), mScreenW - mDot1SizePx - dp(6)));
+        mDot1Params.y = Math.round(clamp(d1y, mMinY, mScreenH - mDot1SizePx - dp(6)));
+
+        mDot2Params.x = Math.round(clamp(d2x, dp(6), mScreenW - mDot2SizePx - dp(6)));
+        mDot2Params.y = Math.round(clamp(d2y, mMinY, mScreenH - mDot2SizePx - dp(6)));
+
+        try {
+            mWindowManager.updateViewLayout(mDot1, mDot1Params);
+            mWindowManager.updateViewLayout(mDot2, mDot2Params);
+            mWindowManager.updateViewLayout(mThoughtCard, mThoughtParams);
+        } catch (Exception ignored) {}
     }
 
-    private void collapseToCircle() {
-        if (mBubbleRoot == null || mWindowManager == null) return;
-        mExpanded = false;
+    private void hideThoughtOnly() {
+        if (!mThoughtVisible) return;
+        mThoughtVisible = false;
+        if (mThoughtCard != null) {
+            mThoughtCard.animate().cancel();
+            mThoughtCard.animate()
+                .alpha(0f).scaleX(0.8f).scaleY(0.8f)
+                .setDuration(140)
+                .withEndAction(() -> {
+                    if (!mThoughtVisible && mThoughtCard != null) {
+                        mThoughtCard.setVisibility(View.GONE);
+                    }
+                }).start();
+        }
+        if (mDot2 != null) {
+            mDot2.animate().cancel();
+            mDot2.animate().alpha(0f).setDuration(110).setStartDelay(20)
+                .withEndAction(() -> {
+                    if (!mThoughtVisible && mDot2 != null) mDot2.setVisibility(View.GONE);
+                }).start();
+        }
+        if (mDot1 != null) {
+            mDot1.animate().cancel();
+            mDot1.animate().alpha(0f).setDuration(90).setStartDelay(40)
+                .withEndAction(() -> {
+                    if (!mThoughtVisible && mDot1 != null) mDot1.setVisibility(View.GONE);
+                }).start();
+        }
+    }
+
+    private void hideThoughtToIdle() {
+        hideThoughtOnly();
         mState = STATE_IDLE;
-        stopPulseDot();
-        mPulseDot.setVisibility(View.GONE);
-        mIconView.setVisibility(View.VISIBLE);
-        mIconView.setText(">_");
-        mIconView.setTextColor(COLOR_RING_DONE);
-        mBubbleBg.setStroke(dp(1.5f), COLOR_RING_IDLE);
-        animateBubbleWidth(mBubbleSizePx, false);
-    }
-
-    private void animateBubbleWidth(int targetW, boolean showText) {
-        if (mWidthAnimator != null) mWidthAnimator.cancel();
-        int startW = mParams.width;
-        if (startW == targetW) {
-            mStatusTextView.setAlpha(showText ? 1f : 0f);
-            if (!showText) mStatusTextView.setVisibility(View.GONE);
-            return;
+        mActiveText = "";
+        stopPulse();
+        if (mPulseRipple != null) mPulseRipple.setVisibility(View.GONE);
+        if (mPulseDot != null) mPulseDot.setVisibility(View.GONE);
+        if (mIconView != null) {
+            mIconView.setVisibility(View.VISIBLE);
+            mIconView.setText(">_");
+            mIconView.setTextColor(COLOR_RING_DONE);
         }
-        mStatusTextView.animate().alpha(showText ? 1f : 0f).setDuration(showText ? 180 : 120).start();
-
-        mWidthAnimator = ValueAnimator.ofInt(startW, targetW);
-        mWidthAnimator.setDuration(showText ? 260 : 210);
-        mWidthAnimator.setInterpolator(showText ? new OvershootInterpolator(0.8f) : new AccelerateDecelerateInterpolator());
-        mWidthAnimator.addUpdateListener(anim -> {
-            mParams.width = (int) anim.getAnimatedValue();
-            if (mPosX + mParams.width > mScreenW - dp(4)) {
-                mPosX = Math.max(dp(4), mScreenW - mParams.width - dp(4));
-                mParams.x = Math.round(mPosX);
-            }
-            try {
-                if (mBubbleRoot != null && mWindowManager != null) {
-                    mWindowManager.updateViewLayout(mBubbleRoot, mParams);
-                }
-            } catch (Exception ignored) {}
-        });
-        mWidthAnimator.addListener(new AnimatorListenerAdapter() {
-            @Override
-            public void onAnimationEnd(Animator animation) {
-                if (!showText && mStatusTextView != null) {
-                    mStatusTextView.setVisibility(View.GONE);
-                }
-            }
-        });
-        mWidthAnimator.start();
+        if (mBubbleBg != null) {
+            mBubbleBg.setStroke(dp(1.4f), COLOR_RING_IDLE);
+        }
     }
 
-    private void startPulseDot() {
+    private void startPulse() {
         if (mPulseAnimator != null && mPulseAnimator.isRunning()) return;
-        mPulseAnimator = ObjectAnimator.ofFloat(mPulseDot, "alpha", 1f, 0.25f);
-        mPulseAnimator.setDuration(550);
+        mPulseAnimator = ObjectAnimator.ofFloat(mPulseDot, "alpha", 1f, 0.45f);
+        mPulseAnimator.setDuration(600);
         mPulseAnimator.setRepeatMode(ValueAnimator.REVERSE);
         mPulseAnimator.setRepeatCount(ValueAnimator.INFINITE);
         mPulseAnimator.start();
+
+        mRippleScaleX = ObjectAnimator.ofFloat(mPulseRipple, "scaleX", 0.7f, 1.45f);
+        mRippleScaleX.setDuration(1100);
+        mRippleScaleX.setRepeatCount(ValueAnimator.INFINITE);
+        mRippleScaleX.start();
+
+        mRippleScaleY = ObjectAnimator.ofFloat(mPulseRipple, "scaleY", 0.7f, 1.45f);
+        mRippleScaleY.setDuration(1100);
+        mRippleScaleY.setRepeatCount(ValueAnimator.INFINITE);
+        mRippleScaleY.start();
+
+        mRippleAlpha = ObjectAnimator.ofFloat(mPulseRipple, "alpha", 0.75f, 0f);
+        mRippleAlpha.setDuration(1100);
+        mRippleAlpha.setRepeatCount(ValueAnimator.INFINITE);
+        mRippleAlpha.start();
     }
 
-    private void stopPulseDot() {
-        if (mPulseAnimator != null) {
-            mPulseAnimator.cancel();
-            mPulseAnimator = null;
-        }
+    private void stopPulse() {
+        if (mPulseAnimator != null) { mPulseAnimator.cancel(); mPulseAnimator = null; }
+        if (mRippleScaleX != null) { mRippleScaleX.cancel(); mRippleScaleX = null; }
+        if (mRippleScaleY != null) { mRippleScaleY.cancel(); mRippleScaleY = null; }
+        if (mRippleAlpha != null) { mRippleAlpha.cancel(); mRippleAlpha = null; }
         if (mPulseDot != null) mPulseDot.setAlpha(1f);
+        if (mPulseRipple != null) {
+            mPulseRipple.setScaleX(1f);
+            mPulseRipple.setScaleY(1f);
+            mPulseRipple.setAlpha(0f);
+        }
     }
 
     private void showDismissZone(boolean show) {
@@ -677,13 +918,9 @@ public final class FloatingTerminalService extends Service implements Choreograp
                     mVelocityTracker = VelocityTracker.obtain();
                     mVelocityTracker.addMovement(e);
 
-                    // Playful squish down feedback
-                    mBubbleRoot.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).start();
-                    // Collapse while dragging so carrom circle glides smoothly
-                    if (mExpanded) {
-                        mExpanded = false;
-                        animateBubbleWidth(mBubbleSizePx, false);
-                    }
+                    // Playful squish + tuck thought away while sliding striker
+                    mBubbleRoot.animate().scaleX(0.91f).scaleY(0.91f).setDuration(90).start();
+                    hideThoughtOnly();
                     showDismissZone(true);
                     return true;
 
@@ -706,7 +943,6 @@ public final class FloatingTerminalService extends Service implements Choreograp
                         mWindowManager.updateViewLayout(mBubbleRoot, mParams);
                     } catch (Exception ignored) {}
 
-                    // Check proximity to bottom dismiss "×" circle
                     float centerX = mPosX + mBubbleSizePx / 2f;
                     float centerY = mPosY + mBubbleSizePx / 2f;
                     float dismissX = mScreenW / 2f;
@@ -754,9 +990,10 @@ public final class FloatingTerminalService extends Service implements Choreograp
                         return true;
                     }
 
-                    // Launch 60/120 FPS carrom inertia glide + elastic wall bounce
                     if (Math.hypot(vx, vy) > 160f) {
                         startPhysics(vx, vy);
+                    } else if (mState != STATE_IDLE && !mActiveText.isEmpty()) {
+                        showOrUpdateThought(mState, mActiveText);
                     }
                     return true;
 
@@ -766,26 +1003,29 @@ public final class FloatingTerminalService extends Service implements Choreograp
         }
     }
 
+    private void safeRemoveView(@Nullable View view) {
+        if (view != null && mWindowManager != null && view.getParent() != null) {
+            try {
+                mWindowManager.removeView(view);
+            } catch (Exception ignored) {}
+        }
+    }
+
     @Override
     public void onDestroy() {
         super.onDestroy();
         stopPhysics();
-        stopPulseDot();
+        stopPulse();
         mMainHandler.removeCallbacksAndMessages(null);
-        if (mWidthAnimator != null) mWidthAnimator.cancel();
-        if (mWindowManager != null) {
-            try {
-                if (mBubbleRoot != null && mBubbleRoot.getParent() != null) {
-                    mWindowManager.removeView(mBubbleRoot);
-                }
-            } catch (Exception ignored) {}
-            try {
-                if (mDismissZone != null && mDismissZone.getParent() != null) {
-                    mWindowManager.removeView(mDismissZone);
-                }
-            } catch (Exception ignored) {}
-        }
+        safeRemoveView(mBubbleRoot);
+        safeRemoveView(mThoughtCard);
+        safeRemoveView(mDot1);
+        safeRemoveView(mDot2);
+        safeRemoveView(mDismissZone);
         mBubbleRoot = null;
+        mThoughtCard = null;
+        mDot1 = null;
+        mDot2 = null;
         mDismissZone = null;
         if (sInstance == this) sInstance = null;
     }
