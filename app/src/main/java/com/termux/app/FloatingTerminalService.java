@@ -11,18 +11,18 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
-import android.graphics.Typeface;
+import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
-import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Choreographer;
@@ -53,13 +53,16 @@ import java.util.Random;
 import java.util.regex.Pattern;
 
 /**
- * Premium 48x48dp obsidian floating AI robot bubble (hardware-accelerated custom
- * Canvas LED robot eyes — zero emojis, zero terminal ">_" logo) + cardless bare
- * floating status text + agy-smart TUI parser + 60/120 FPS Carrom physics.
+ * Playful, zero-text floating REAL ROBOT HEAD buddy for Termux Ultra.
+ * Hardware-accelerated custom Canvas silhouette with metallic-obsidian head,
+ * side ear pods, springy velocity-bending antenna + glowing LED bulb, glossy
+ * curved OLED visor, expressive eyes (blinks, winks, glances, catchlights),
+ * animated mouths (talking LED bars, big happy grin, surprised "O", error
+ * zigzag), cheek blushes, sleepy mode, head-tilt on Carrom glide, and
+ * wall-bounce surprise reactions.
  *
- * Reacts naturally over time (organic blinking, curious glances, scanning eyes,
- * focused visor glow, surprised wall-bounce eyes, happy vector smile on Done,
- * alert shake on Error).
+ * Stays alive across app minimize, reopen, and Recents swipe-close until manually
+ * removed (drag to ×, notification Hide action, or drawer/menu toggle).
  */
 public final class FloatingTerminalService extends Service implements Choreographer.FrameCallback {
 
@@ -75,7 +78,6 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private static final int STATE_DONE = 2;
     private static final int STATE_ERROR = 3;
 
-    // Pure vector robot expressions (zero emojis)
     private static final int EXPR_NORMAL = 0;
     private static final int EXPR_THINKING = 1;
     private static final int EXPR_SCANNING = 2;
@@ -83,16 +85,19 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private static final int EXPR_HAPPY = 4;
     private static final int EXPR_ERROR = 5;
     private static final int EXPR_SURPRISED = 6;
+    private static final int EXPR_WINK = 7;
+    private static final int EXPR_SLEEPY = 8;
 
-    private static final int COLOR_BG_CIRCLE = Color.parseColor("#F20A0B0F");
-    private static final int COLOR_RIM_IDLE = Color.parseColor("#55FFFFFF");
     private static final int COLOR_BLUE = Color.parseColor("#FF60A5FA");
     private static final int COLOR_CYAN = Color.parseColor("#FF67E8F9");
     private static final int COLOR_GREEN = Color.parseColor("#FF4ADE80");
     private static final int COLOR_RED = Color.parseColor("#FFF87171");
+    private static final int COLOR_BLUSH_HAPPY = Color.parseColor("#66FB7185");
+    private static final int COLOR_MINT_EYE = Color.parseColor("#FFE6FFF1");
 
     private static final long IDLE_DONE_NORMAL_MS = 4500L;
     private static final long IDLE_DONE_TUI_MS = 12000L;
+    private static final long SLEEPY_AFTER_IDLE_MS = 45000L;
 
     private static final Pattern ANSI_PATTERN = Pattern.compile("\\x1B\\[[0-9;?]*[ -/]*[@-~]");
     private static final Pattern JUNK_CHARS_PATTERN = Pattern.compile("[\\u2800-\\u28FF\\u2500-\\u257F\\u2580-\\u259F\\u25A0-\\u25FF\\u2502\\u2503\\u256D-\\u2570]+");
@@ -104,16 +109,12 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
     private WindowManager mWindowManager;
     private WindowManager.LayoutParams mParams;
-    private WindowManager.LayoutParams mTextParams;
     private WindowManager.LayoutParams mDismissParams;
 
-    // Premium animated OLED robot face circle (48dp + 7dp glow padding = 62dp window)
-    private RobotBubbleView mBubbleView;
+    // Pure real robot head view (ZERO text anywhere)
+    private RobotHeadView mRobotView;
 
-    // Cardless bare floating text (zero box, zero pill, zero border)
-    private TextView mStatusTextView;
-
-    // Bottom dismiss target ("×")
+    // Bottom dismiss target ("×") shown only while dragging
     private FrameLayout mDismissZone;
     private GradientDrawable mDismissBg;
 
@@ -121,8 +122,6 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private int mScreenH;
     private int mMinY;
     private int mMaxY;
-    private int mCircleDiameterPx;
-    private int mGlowPadPx;
     private int mWindowSizePx;
 
     // Carrom physics state
@@ -135,31 +134,32 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private boolean mDragging = false;
     private boolean mOverDismiss = false;
 
-    // Robot state
+    // Robot mood & expression state
     private int mState = STATE_IDLE;
     private int mExpression = EXPR_NORMAL;
     private int mSavedExpression = EXPR_NORMAL;
-    private boolean mTextVisible = false;
     private boolean mWasActive = false;
     private boolean mInTuiSession = false;
-    private String mActiveText = "";
     private String mLastMeaningfulLine = "";
     private final Random mRandom = new Random();
 
     // Animators
-    private ValueAnimator mSpinAnimator;
+    private ValueAnimator mBreathAnimator;
     private ValueAnimator mBlinkAnimator;
     private ValueAnimator mGlanceAnimator;
     private ValueAnimator mScanAnimator;
+    private ValueAnimator mTalkAnimator;
     private ValueAnimator mShakeAnimator;
+    private ValueAnimator mBounceAnimator;
 
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private final Runnable mParseRunnable = this::parseAndUpdateStatus;
     private final Runnable mIdleDoneRunnable = this::markDoneIfQuiet;
     private final Runnable mHideToIdleRunnable = this::resetToIdle;
-    private final Runnable mBlinkLoopRunnable = this::performNaturalBlink;
+    private final Runnable mBlinkLoopRunnable = this::performNaturalLife;
     private final Runnable mIdleGlanceRunnable = this::performIdleGlance;
-    private final Runnable mClearSurpriseRunnable = this::restoreFromSurprise;
+    private final Runnable mClearTempExprRunnable = this::restoreFromTempExpr;
+    private final Runnable mGoSleepyRunnable = this::enterSleepyMode;
 
     public static void setTargetSession(@Nullable TerminalSession session) {
         sTargetSession = session;
@@ -245,7 +245,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
         startBubbleForeground();
 
         sInstance = this;
-        if (mBubbleView == null) {
+        if (mRobotView == null) {
             buildOverlays();
             startOrganicLife();
         }
@@ -260,7 +260,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
         super.onTaskRemoved(rootIntent);
         if (isBubbleEnabledByUser(this)) {
             startBubbleForeground();
-            if (mBubbleView == null) {
+            if (mRobotView == null) {
                 buildOverlays();
                 startOrganicLife();
             }
@@ -273,10 +273,10 @@ public final class FloatingTerminalService extends Service implements Choreograp
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
                 NotificationChannel channel = new NotificationChannel(
                     NOTIFICATION_CHANNEL_ID,
-                    "Floating Bubble",
+                    "Floating Robot",
                     NotificationManager.IMPORTANCE_MIN
                 );
-                channel.setDescription("Keeps the Termux Ultra floating robot bubble active");
+                channel.setDescription("Keeps the Termux Ultra floating robot buddy active");
                 channel.setShowBadge(false);
                 channel.enableLights(false);
                 channel.enableVibration(false);
@@ -302,8 +302,8 @@ public final class FloatingTerminalService extends Service implements Choreograp
                 : new Notification.Builder(this);
 
             builder.setSmallIcon(R.drawable.ic_service_notification)
-                .setContentTitle("Termux Ultra bubble active")
-                .setContentText("Drag bubble to × or tap Hide to remove")
+                .setContentTitle("Termux Ultra robot active")
+                .setContentText("Drag robot to × or tap Hide to remove")
                 .setContentIntent(openPi)
                 .setOngoing(true)
                 .setShowWhen(false)
@@ -352,18 +352,15 @@ public final class FloatingTerminalService extends Service implements Choreograp
         DisplayMetrics dm = getResources().getDisplayMetrics();
         mScreenW = dm.widthPixels;
         mScreenH = dm.heightPixels;
-        mCircleDiameterPx = dp(48);
-        mGlowPadPx = dp(7);
-        mWindowSizePx = mCircleDiameterPx + mGlowPadPx * 2;
-        mMinY = getStatusBarHeight() + dp(4);
-        mMaxY = mScreenH - mWindowSizePx - dp(32);
+        mWindowSizePx = dp(72); // Room for ears, springy antenna, glow, shake & head tilt
+        mMinY = getStatusBarHeight() + dp(2);
+        mMaxY = mScreenH - mWindowSizePx - dp(24);
 
         int overlayType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             : WindowManager.LayoutParams.TYPE_PHONE;
 
-        // 1. Premium OLED animated robot circle
-        mPosX = mScreenW - mWindowSizePx - dp(8);
+        mPosX = mScreenW - mWindowSizePx - dp(4);
         mPosY = mScreenH * 0.34f;
 
         mParams = new WindowManager.LayoutParams(
@@ -379,35 +376,10 @@ public final class FloatingTerminalService extends Service implements Choreograp
         mParams.x = Math.round(mPosX);
         mParams.y = Math.round(mPosY);
 
-        mBubbleView = new RobotBubbleView(this);
-        mBubbleView.setOnTouchListener(new CarromTouchListener());
+        mRobotView = new RobotHeadView(this);
+        mRobotView.setOnTouchListener(new CarromTouchListener());
 
-        // 2. Bare cardless floating status text (ZERO box, ZERO border, ZERO pill)
-        mTextParams = new WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-            PixelFormat.TRANSLUCENT
-        );
-        mTextParams.gravity = Gravity.TOP | Gravity.START;
-
-        mStatusTextView = new TextView(this);
-        mStatusTextView.setBackgroundColor(Color.TRANSPARENT);
-        mStatusTextView.setTextColor(Color.parseColor("#FFF8FAFC"));
-        mStatusTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        mStatusTextView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        mStatusTextView.setSingleLine(true);
-        mStatusTextView.setEllipsize(TextUtils.TruncateAt.END);
-        mStatusTextView.setShadowLayer(dpf(4f), 0f, dpf(1.2f), Color.parseColor("#E6000000"));
-        mStatusTextView.setPadding(dp(4), dp(2), dp(4), dp(2));
-        mStatusTextView.setAlpha(0f);
-        mStatusTextView.setVisibility(View.GONE);
-
-        // 3. Bottom dismiss target ("×")
+        // Bottom dismiss target ("×")
         int dismissSize = dp(58);
         mDismissParams = new WindowManager.LayoutParams(
             dismissSize,
@@ -443,320 +415,555 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
         try {
             mWindowManager.addView(mDismissZone, mDismissParams);
-            mWindowManager.addView(mStatusTextView, mTextParams);
-            mWindowManager.addView(mBubbleView, mParams);
+            mWindowManager.addView(mRobotView, mParams);
         } catch (Exception e) {
-            Logger.logError(LOG_TAG, "Failed to add bubble overlay: " + e.getMessage());
+            Logger.logError(LOG_TAG, "Failed to add robot overlay: " + e.getMessage());
             stopSelf();
         }
     }
 
-    // ==================== Premium OLED Vector Robot Face ====================
+    // ==================== Real Animated Robot Head Canvas ====================
 
-    private final class RobotBubbleView extends View {
-        private final Paint mBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final class RobotHeadView extends View {
+        private final Paint mHeadPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mHeadRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mEarPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint mVisorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint mRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mSheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint mGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint mArcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mAntennaPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mBulbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint mEyePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint mEyeGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint mSmilePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint mAntennaPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mSparklePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mMouthPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mBlushPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-        private final RectF mArcRect = new RectF();
+        private final RectF mHeadRect = new RectF();
+        private final RectF mEarRect = new RectF();
         private final RectF mVisorRect = new RectF();
         private final RectF mEyeRect = new RectF();
+        private final RectF mBarRect = new RectF();
         private final Path mPath = new Path();
+        private final Path mSheenPath = new Path();
 
-        private float mSpinAngle = 0f;
-        private float mBlinkScale = 1f;
-        private float mLookX = 0f;
-        private float mLookY = 0f;
-        private float mShakeX = 0f;
+        private float mBreath = 0f;       // 0..1 gentle breathing float & LED pulse
+        private float mBlinkScale = 1f;   // 1 = open, 0.1 = closed
+        private float mLookX = 0f;        // dp offset
+        private float mLookY = 0f;        // dp offset
+        private float mShakeX = 0f;       // dp shake offset
+        private float mTiltDeg = 0f;      // dynamic carrom head tilt
+        private float mAntennaBend = 0f;  // dp horizontal sway of antenna tip
+        private float mTalkPhase = 0f;    // 0..2*PI animated equalizer mouth
+        private float mHopY = 0f;         // dp happy vertical hop
+        private boolean mShaderReady = false;
 
-        RobotBubbleView(Context context) {
+        RobotHeadView(Context context) {
             super(context);
 
-            mBgPaint.setStyle(Paint.Style.FILL);
-            mBgPaint.setColor(COLOR_BG_CIRCLE);
+            mHeadPaint.setStyle(Paint.Style.FILL);
+            mHeadRimPaint.setStyle(Paint.Style.STROKE);
+            mEarPaint.setStyle(Paint.Style.FILL);
+            mEarPaint.setColor(Color.parseColor("#FF2A3140"));
 
             mVisorPaint.setStyle(Paint.Style.FILL);
-            mVisorPaint.setColor(Color.parseColor("#FF050608"));
+            mVisorPaint.setColor(Color.parseColor("#FF06080D"));
 
-            mRingPaint.setStyle(Paint.Style.STROKE);
-            mRingPaint.setStrokeCap(Paint.Cap.ROUND);
+            mSheenPaint.setStyle(Paint.Style.FILL);
+            mSheenPaint.setColor(Color.parseColor("#16FFFFFF"));
 
             mGlowPaint.setStyle(Paint.Style.STROKE);
             mGlowPaint.setStrokeCap(Paint.Cap.ROUND);
 
-            mArcPaint.setStyle(Paint.Style.STROKE);
-            mArcPaint.setStrokeCap(Paint.Cap.ROUND);
+            mAntennaPaint.setStyle(Paint.Style.STROKE);
+            mAntennaPaint.setStrokeCap(Paint.Cap.ROUND);
+            mAntennaPaint.setColor(Color.parseColor("#FF3B4354"));
 
+            mBulbPaint.setStyle(Paint.Style.FILL);
             mEyePaint.setStyle(Paint.Style.FILL);
             mEyeGlowPaint.setStyle(Paint.Style.FILL);
 
-            mSmilePaint.setStyle(Paint.Style.STROKE);
-            mSmilePaint.setStrokeCap(Paint.Cap.ROUND);
-            mSmilePaint.setStrokeJoin(Paint.Join.ROUND);
+            mSparklePaint.setStyle(Paint.Style.FILL);
+            mSparklePaint.setColor(Color.parseColor("#E6FFFFFF"));
 
-            mAntennaPaint.setStyle(Paint.Style.FILL);
+            mMouthPaint.setStyle(Paint.Style.STROKE);
+            mMouthPaint.setStrokeCap(Paint.Cap.ROUND);
+            mMouthPaint.setStrokeJoin(Paint.Join.ROUND);
+
+            mBlushPaint.setStyle(Paint.Style.FILL);
+            mShadowPaint.setStyle(Paint.Style.FILL);
+            mShadowPaint.setColor(Color.parseColor("#38000000"));
         }
 
-        void setSpinAngle(float angle) { mSpinAngle = angle; invalidate(); }
-        void setBlinkScale(float scale) { mBlinkScale = scale; invalidate(); }
+        void setBreath(float b) { mBreath = b; invalidate(); }
+        void setBlinkScale(float s) { mBlinkScale = s; invalidate(); }
         void setLookX(float x) { mLookX = x; invalidate(); }
         void setLookY(float y) { mLookY = y; invalidate(); }
         void setShakeX(float x) { mShakeX = x; invalidate(); }
+        void setTiltDeg(float deg) { mTiltDeg = deg; invalidate(); }
+        void setAntennaBend(float bend) { mAntennaBend = bend; invalidate(); }
+        void setTalkPhase(float p) { mTalkPhase = p; invalidate(); }
+        void setHopY(float y) { mHopY = y; invalidate(); }
 
         @Override
         protected void onDraw(Canvas canvas) {
             float cx = getWidth() / 2f;
-            float cy = getHeight() / 2f;
-            float radius = mCircleDiameterPx / 2f;
+            float baseHeadCy = getHeight() / 2f + dpf(4.5f);
+            float breathFloatY = (mBreath - 0.5f) * dpf(2.2f);
+            float cy = baseHeadCy + breathFloatY - dpf(mHopY);
 
-            // Soft layered ambient dark shadow
-            mGlowPaint.setColor(Color.parseColor("#38000000"));
-            mGlowPaint.setStrokeWidth(dpf(5f));
-            canvas.drawCircle(cx, cy + dpf(1.5f), radius - dpf(1f), mGlowPaint);
+            float headW = dpf(46f);
+            float headH = dpf(36f);
+            float headR = dpf(14.5f);
 
-            // Obsidian matte robot body circle
-            canvas.drawCircle(cx, cy, radius, mBgPaint);
-
-            // Subtle inner dark glass visor (gives authentic sleek AI bot depth)
-            float visorW = dpf(31f);
-            float visorH = dpf(20f);
-            mVisorRect.set(cx - visorW / 2f, cy - visorH / 2f, cx + visorW / 2f, cy + visorH / 2f);
-            canvas.drawRoundRect(mVisorRect, dpf(10f), dpf(10f), mVisorPaint);
-
-            // Very delicate visor rim highlight
-            mRingPaint.setColor(Color.parseColor("#18FFFFFF"));
-            mRingPaint.setStrokeWidth(dpf(0.8f));
-            canvas.drawRoundRect(mVisorRect, dpf(10f), dpf(10f), mRingPaint);
-
-            // Outer ring & state glow
-            int eyeColor;
-            int eyeGlowColor;
-            if (mState == STATE_RUNNING) {
-                mRingPaint.setColor(Color.parseColor("#2A60A5FA"));
-                mRingPaint.setStrokeWidth(dpf(1.4f));
-                canvas.drawCircle(cx, cy, radius - dpf(0.7f), mRingPaint);
-
-                float arcR = radius - dpf(1.4f);
-                mArcRect.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR);
-                mGlowPaint.setColor(Color.parseColor("#3360A5FA"));
-                mGlowPaint.setStrokeWidth(dpf(5.5f));
-                canvas.drawArc(mArcRect, mSpinAngle, 120f, false, mGlowPaint);
-
-                mArcPaint.setColor(COLOR_BLUE);
-                mArcPaint.setStrokeWidth(dpf(2.1f));
-                canvas.drawArc(mArcRect, mSpinAngle, 120f, false, mArcPaint);
-
-                eyeColor = (mExpression == EXPR_SCANNING) ? COLOR_CYAN : COLOR_BLUE;
-                eyeGlowColor = (mExpression == EXPR_SCANNING)
-                    ? Color.parseColor("#4467E8F9") : Color.parseColor("#4460A5FA");
-
-            } else if (mState == STATE_DONE) {
-                mGlowPaint.setColor(Color.parseColor("#284ADE80"));
-                mGlowPaint.setStrokeWidth(dpf(9f));
-                canvas.drawCircle(cx, cy, radius, mGlowPaint);
-
-                mGlowPaint.setColor(Color.parseColor("#444ADE80"));
-                mGlowPaint.setStrokeWidth(dpf(4.6f));
-                canvas.drawCircle(cx, cy, radius - dpf(0.6f), mGlowPaint);
-
-                mRingPaint.setColor(COLOR_GREEN);
-                mRingPaint.setStrokeWidth(dpf(2.2f));
-                canvas.drawCircle(cx, cy, radius - dpf(1.1f), mRingPaint);
-
-                eyeColor = COLOR_GREEN;
-                eyeGlowColor = Color.parseColor("#444ADE80");
-
-            } else if (mState == STATE_ERROR) {
-                mGlowPaint.setColor(Color.parseColor("#28F87171"));
-                mGlowPaint.setStrokeWidth(dpf(9f));
-                canvas.drawCircle(cx, cy, radius, mGlowPaint);
-
-                mGlowPaint.setColor(Color.parseColor("#44F87171"));
-                mGlowPaint.setStrokeWidth(dpf(4.6f));
-                canvas.drawCircle(cx, cy, radius - dpf(0.6f), mGlowPaint);
-
-                mRingPaint.setColor(COLOR_RED);
-                mRingPaint.setStrokeWidth(dpf(2.2f));
-                canvas.drawCircle(cx, cy, radius - dpf(1.1f), mRingPaint);
-
-                eyeColor = COLOR_RED;
-                eyeGlowColor = Color.parseColor("#44F87171");
-
-            } else {
-                // Idle: thin frosted rim + sleek subtle white-emerald LED robot eyes
-                mRingPaint.setColor(COLOR_RIM_IDLE);
-                mRingPaint.setStrokeWidth(dpf(1.3f));
-                canvas.drawCircle(cx, cy, radius - dpf(0.65f), mRingPaint);
-
-                eyeColor = Color.parseColor("#FFE2F8EC");
-                eyeGlowColor = Color.parseColor("#354ADE80");
+            if (!mShaderReady) {
+                mHeadPaint.setShader(new LinearGradient(
+                    0f, baseHeadCy - headH / 2f, 0f, baseHeadCy + headH / 2f,
+                    new int[]{Color.parseColor("#FF2E3545"), Color.parseColor("#FF151922"), Color.parseColor("#FF0B0E14")},
+                    new float[]{0f, 0.55f, 1f},
+                    Shader.TileMode.CLAMP
+                ));
+                mShaderReady = true;
             }
 
-            // Tiny sleek forehead sensor LED dot (adds subtle premium bot character)
-            mAntennaPaint.setColor(mState == STATE_ERROR ? COLOR_RED
-                : (mState == STATE_RUNNING ? COLOR_BLUE : COLOR_GREEN));
-            canvas.drawCircle(cx + dpf(mShakeX * 0.4f), cy - dpf(15.2f), dpf(1.3f), mAntennaPaint);
+            // Pick accent color by real terminal state
+            int accent;
+            int eyeColor;
+            int rimColor;
+            if (mState == STATE_RUNNING) {
+                accent = (mExpression == EXPR_SCANNING) ? COLOR_CYAN : COLOR_BLUE;
+                eyeColor = accent;
+                rimColor = accent;
+            } else if (mState == STATE_DONE) {
+                accent = COLOR_GREEN;
+                eyeColor = COLOR_GREEN;
+                rimColor = COLOR_GREEN;
+            } else if (mState == STATE_ERROR) {
+                accent = COLOR_RED;
+                eyeColor = COLOR_RED;
+                rimColor = COLOR_RED;
+            } else {
+                accent = COLOR_GREEN;
+                eyeColor = (mExpression == EXPR_SLEEPY) ? Color.parseColor("#99A7F3D0") : COLOR_MINT_EYE;
+                rimColor = Color.parseColor("#55FFFFFF");
+            }
 
-            // Draw expressive robot eyes centered inside the visor
-            float fx = cx + dpf(mLookX) + dpf(mShakeX);
-            float fy = cy + dpf(mLookY);
-            float eyeGap = dpf(6.1f);
-            float leftCx = fx - eyeGap;
-            float rightCx = fx + eyeGap;
+            int glowSoft = Color.argb(44, Color.red(accent), Color.green(accent), Color.blue(accent));
+            int glowMid = Color.argb(90, Color.red(accent), Color.green(accent), Color.blue(accent));
+
+            // Soft floating drop shadow directly under robot head
+            float shadowScale = 1f - mHopY * 0.04f;
+            canvas.drawOval(
+                cx - dpf(17f) * shadowScale,
+                baseHeadCy + headH / 2f + dpf(2.2f),
+                cx + dpf(17f) * shadowScale,
+                baseHeadCy + headH / 2f + dpf(6.5f),
+                mShadowPaint
+            );
+
+            canvas.save();
+            canvas.translate(dpf(mShakeX), 0f);
+            canvas.rotate(mTiltDeg, cx, cy);
+
+            // 1. Springy Antenna + Glowing Signal Tip Bulb
+            float antBaseX = cx;
+            float antBaseY = cy - headH / 2f + dpf(1f);
+            float antBendPx = dpf(mAntennaBend) + (float) Math.sin(mBreath * Math.PI) * dpf(0.8f);
+            float antTipX = antBaseX + antBendPx;
+            float antTipY = antBaseY - dpf(9.5f);
+
+            mAntennaPaint.setStrokeWidth(dpf(2.6f));
+            mPath.reset();
+            mPath.moveTo(antBaseX, antBaseY);
+            mPath.quadTo(antBaseX + antBendPx * 0.25f, antBaseY - dpf(5.5f), antTipX, antTipY);
+            canvas.drawPath(mPath, mAntennaPaint);
+
+            // Antenna mount cap
+            mEarPaint.setColor(Color.parseColor("#FF384152"));
+            canvas.drawRoundRect(
+                antBaseX - dpf(4.8f), antBaseY - dpf(2.4f),
+                antBaseX + dpf(4.8f), antBaseY + dpf(2f),
+                dpf(2f), dpf(2f), mEarPaint
+            );
+
+            // Glowing LED tip bulb (pulses brighter while running/thinking)
+            float bulbR = dpf(3.2f + (mState == STATE_RUNNING ? mBreath * 0.6f : 0f));
+            mBulbPaint.setColor(glowSoft);
+            canvas.drawCircle(antTipX, antTipY, bulbR + dpf(4.0f), mBulbPaint);
+            mBulbPaint.setColor(glowMid);
+            canvas.drawCircle(antTipX, antTipY, bulbR + dpf(1.7f), mBulbPaint);
+            mBulbPaint.setColor(accent);
+            canvas.drawCircle(antTipX, antTipY, bulbR, mBulbPaint);
+            // Tiny glass highlight on bulb
+            canvas.drawCircle(antTipX - dpf(1f), antTipY - dpf(1f), dpf(0.95f), mSparklePaint);
+
+            // 2. Cute Side Ear Pods / Audio Caps
+            float earW = dpf(4.6f);
+            float earH = dpf(14.5f);
+            mEarPaint.setColor(Color.parseColor("#FF252C3B"));
+            // Left ear
+            mEarRect.set(cx - headW / 2f - earW + dpf(1.5f), cy - earH / 2f,
+                cx - headW / 2f + dpf(1.5f), cy + earH / 2f);
+            canvas.drawRoundRect(mEarRect, dpf(2.3f), dpf(2.3f), mEarPaint);
+            // Right ear
+            mEarRect.set(cx + headW / 2f - dpf(1.5f), cy - earH / 2f,
+                cx + headW / 2f + earW - dpf(1.5f), cy + earH / 2f);
+            canvas.drawRoundRect(mEarRect, dpf(2.3f), dpf(2.3f), mEarPaint);
+
+            // Tiny LED accent strips on both ear pods
+            mBulbPaint.setColor(accent);
+            canvas.drawRoundRect(
+                cx - headW / 2f - dpf(1.6f), cy - dpf(3.5f),
+                cx - headW / 2f - dpf(0.4f), cy + dpf(3.5f),
+                dpf(0.6f), dpf(0.6f), mBulbPaint);
+            canvas.drawRoundRect(
+                cx + headW / 2f + dpf(0.4f), cy - dpf(3.5f),
+                cx + headW / 2f + dpf(1.6f), cy + dpf(3.5f),
+                dpf(0.6f), dpf(0.6f), mBulbPaint);
+
+            // 3. Outer Soft State Glow Halo + Metallic Obsidian Head Shell
+            mHeadRect.set(cx - headW / 2f, cy - headH / 2f, cx + headW / 2f, cy + headH / 2f);
+            if (mState != STATE_IDLE) {
+                mGlowPaint.setColor(glowSoft);
+                mGlowPaint.setStrokeWidth(dpf(6.5f));
+                canvas.drawRoundRect(mHeadRect, headR, headR, mGlowPaint);
+            }
+            canvas.drawRoundRect(mHeadRect, headR, headR, mHeadPaint);
+
+            // Crisp metallic bevel rim stroke
+            mHeadRimPaint.setColor(mState == STATE_IDLE ? Color.parseColor("#44FFFFFF") : rimColor);
+            mHeadRimPaint.setStrokeWidth(dpf(mState == STATE_IDLE ? 1.1f : 1.7f));
+            canvas.drawRoundRect(mHeadRect, headR, headR, mHeadRimPaint);
+
+            // Subtle top-edge highlight reflection on helmet shell
+            mHeadRimPaint.setColor(Color.parseColor("#2AFFFFFF"));
+            mHeadRimPaint.setStrokeWidth(dpf(0.9f));
+            canvas.drawLine(cx - dpf(12f), cy - headH / 2f + dpf(1.8f),
+                cx + dpf(12f), cy - headH / 2f + dpf(1.8f), mHeadRimPaint);
+
+            // 4. Deep Glossy OLED Visor Face Screen
+            float visorW = dpf(37f);
+            float visorH = dpf(24.5f);
+            float visorR = dpf(9.5f);
+            mVisorRect.set(cx - visorW / 2f, cy - visorH / 2f + dpf(0.5f),
+                cx + visorW / 2f, cy + visorH / 2f + dpf(0.5f));
+            canvas.drawRoundRect(mVisorRect, visorR, visorR, mVisorPaint);
+
+            // Subtle glass diagonal sheen across visor corner
+            canvas.save();
+            mPath.reset();
+            mPath.addRoundRect(mVisorRect, visorR, visorR, Path.Direction.CW);
+            canvas.clipPath(mPath);
+            mSheenPath.reset();
+            mSheenPath.moveTo(mVisorRect.left - dpf(2f), mVisorRect.top + dpf(11f));
+            mSheenPath.lineTo(mVisorRect.left + dpf(13f), mVisorRect.top - dpf(2f));
+            mSheenPath.lineTo(mVisorRect.left + dpf(20f), mVisorRect.top - dpf(2f));
+            mSheenPath.lineTo(mVisorRect.left + dpf(2f), mVisorRect.top + dpf(15f));
+            mSheenPath.close();
+            canvas.drawPath(mSheenPath, mSheenPaint);
+            canvas.restore();
+
+            // 5. Expressive Animated Face (Eyes + Catchlights + Cheeks + Live Mouth)
+            float faceX = cx + dpf(mLookX);
+            float faceY = cy - dpf(1.2f) + dpf(mLookY);
+            float eyeGap = dpf(7.6f);
+            float leftCx = faceX - eyeGap;
+            float rightCx = faceX + eyeGap;
 
             mEyePaint.setColor(eyeColor);
-            mEyeGlowPaint.setColor(eyeGlowColor);
-            mSmilePaint.setColor(eyeColor);
+            mEyeGlowPaint.setColor(Color.argb(66, Color.red(eyeColor), Color.green(eyeColor), Color.blue(eyeColor)));
+            mMouthPaint.setColor(eyeColor);
 
+            // Soft rosy cheek blush on happy/done or cute wink!
+            if (mExpression == EXPR_HAPPY || mExpression == EXPR_WINK) {
+                mBlushPaint.setColor(mExpression == EXPR_HAPPY ? Color.parseColor("#554ADE80") : COLOR_BLUSH_HAPPY);
+                canvas.drawOval(leftCx - dpf(5.2f), faceY + dpf(4.4f), leftCx + dpf(1.0f), faceY + dpf(7.2f), mBlushPaint);
+                canvas.drawOval(rightCx - dpf(1.0f), faceY + dpf(4.4f), rightCx + dpf(5.2f), faceY + dpf(7.2f), mBlushPaint);
+            }
+
+            // EYES
             if (mExpression == EXPR_HAPPY) {
-                // Joyful curved "^  ^" vector robot smile eyes
-                mSmilePaint.setStrokeWidth(dpf(2.5f));
-                mPath.reset();
-                mPath.moveTo(leftCx - dpf(3.4f), fy + dpf(1.8f));
-                mPath.quadTo(leftCx, fy - dpf(3.8f), leftCx + dpf(3.4f), fy + dpf(1.8f));
-                canvas.drawPath(mPath, mSmilePaint);
+                // Big joyful curved "^  ^" robot smile eyes
+                mMouthPaint.setStrokeWidth(dpf(2.5f));
+                drawHappyArcEye(canvas, leftCx, faceY);
+                drawHappyArcEye(canvas, rightCx, faceY);
 
-                mPath.reset();
-                mPath.moveTo(rightCx - dpf(3.4f), fy + dpf(1.8f));
-                mPath.quadTo(rightCx, fy - dpf(3.8f), rightCx + dpf(3.4f), fy + dpf(1.8f));
-                canvas.drawPath(mPath, mSmilePaint);
+            } else if (mExpression == EXPR_WINK) {
+                // Adorable playful wink: left eye open with sparkle, right eye happy "^"
+                drawExpressivePillEye(canvas, leftCx, faceY, dpf(6.2f), dpf(7.8f), true);
+                mMouthPaint.setStrokeWidth(dpf(2.4f));
+                drawHappyArcEye(canvas, rightCx, faceY);
 
             } else if (mExpression == EXPR_ERROR) {
-                // Sharp slanted alert robot eyes (expressive, clean, zero emoji)
-                mSmilePaint.setStrokeWidth(dpf(2.6f));
-                canvas.drawLine(leftCx - dpf(3.2f), fy - dpf(2.2f), leftCx + dpf(3.0f), fy + dpf(1.8f), mSmilePaint);
-                canvas.drawLine(rightCx + dpf(3.2f), fy - dpf(2.2f), rightCx - dpf(3.0f), fy + dpf(1.8f), mSmilePaint);
+                // Sharp slanted alert robot eyes
+                mMouthPaint.setStrokeWidth(dpf(2.5f));
+                canvas.drawLine(leftCx - dpf(3.5f), faceY - dpf(2.2f), leftCx + dpf(3.2f), faceY + dpf(1.6f), mMouthPaint);
+                canvas.drawLine(rightCx + dpf(3.5f), faceY - dpf(2.2f), rightCx - dpf(3.2f), faceY + dpf(1.6f), mMouthPaint);
 
             } else if (mExpression == EXPR_SURPRISED) {
-                // Wide playful bounce-shock eyes!
-                float r = dpf(3.8f);
-                canvas.drawCircle(leftCx, fy, r + dpf(1.8f), mEyeGlowPaint);
-                canvas.drawCircle(rightCx, fy, r + dpf(1.8f), mEyeGlowPaint);
-                canvas.drawCircle(leftCx, fy, r, mEyePaint);
-                canvas.drawCircle(rightCx, fy, r, mEyePaint);
+                // Wide round shock eyes with crisp catchlights!
+                float r = dpf(4.1f);
+                canvas.drawCircle(leftCx, faceY, r + dpf(1.8f), mEyeGlowPaint);
+                canvas.drawCircle(rightCx, faceY, r + dpf(1.8f), mEyeGlowPaint);
+                canvas.drawCircle(leftCx, faceY, r, mEyePaint);
+                canvas.drawCircle(rightCx, faceY, r, mEyePaint);
+                canvas.drawCircle(leftCx - dpf(1.2f), faceY - dpf(1.2f), dpf(1.2f), mSparklePaint);
+                canvas.drawCircle(rightCx - dpf(1.2f), faceY - dpf(1.2f), dpf(1.2f), mSparklePaint);
 
-            } else if (mExpression == EXPR_FOCUSED) {
-                // Sleek horizontal glowing visor pill eyes (working/building)
-                float ew = dpf(6.6f);
-                float eh = Math.max(dpf(1.5f), dpf(5.2f) * mBlinkScale);
-                drawPillEye(canvas, leftCx, fy, ew, eh);
-                drawPillEye(canvas, rightCx, fy, ew, eh);
+            } else if (mExpression == EXPR_SLEEPY) {
+                // Cozy half-closed sleepy eyes
+                mMouthPaint.setStrokeWidth(dpf(2.1f));
+                canvas.drawLine(leftCx - dpf(3.2f), faceY + dpf(1.0f), leftCx + dpf(3.2f), faceY + dpf(1.0f), mMouthPaint);
+                canvas.drawLine(rightCx - dpf(3.2f), faceY + dpf(1.0f), rightCx + dpf(3.2f), faceY + dpf(1.0f), mMouthPaint);
 
             } else if (mExpression == EXPR_THINKING) {
-                // Asymmetric curious thinking eyes (left slightly smaller, looking up slightly)
-                float lW = dpf(5.2f), lH = Math.max(dpf(1.4f), dpf(6.2f) * mBlinkScale);
-                float rW = dpf(5.6f), rH = Math.max(dpf(1.4f), dpf(8.2f) * mBlinkScale);
-                drawPillEye(canvas, leftCx, fy - dpf(0.6f), lW, lH);
-                drawPillEye(canvas, rightCx, fy - dpf(1.3f), rW, rH);
+                // Asymmetric curious thinking eyes tilted upward
+                float lH = Math.max(dpf(1.5f), dpf(5.8f) * mBlinkScale);
+                float rH = Math.max(dpf(1.5f), dpf(8.0f) * mBlinkScale);
+                drawExpressivePillEye(canvas, leftCx, faceY - dpf(0.6f), dpf(5.8f), lH, mBlinkScale > 0.55f);
+                drawExpressivePillEye(canvas, rightCx, faceY - dpf(1.4f), dpf(6.2f), rH, mBlinkScale > 0.55f);
+
+            } else if (mExpression == EXPR_FOCUSED) {
+                // Sleek intense glowing visor eyes
+                float eh = Math.max(dpf(1.5f), dpf(5.8f) * mBlinkScale);
+                drawExpressivePillEye(canvas, leftCx, faceY, dpf(7.2f), eh, mBlinkScale > 0.55f);
+                drawExpressivePillEye(canvas, rightCx, faceY, dpf(7.2f), eh, mBlinkScale > 0.55f);
 
             } else {
-                // Normal / Idle / Scanning: crisp rounded LED pill eyes
-                float ew = dpf(5.4f);
-                float eh = Math.max(dpf(1.4f), dpf(8.0f) * mBlinkScale);
-                drawPillEye(canvas, leftCx, fy, ew, eh);
-                drawPillEye(canvas, rightCx, fy, ew, eh);
+                // Normal / Scanning: big adorable LED pill eyes with sparkling catchlight
+                float eh = Math.max(dpf(1.5f), dpf(8.0f) * mBlinkScale);
+                drawExpressivePillEye(canvas, leftCx, faceY, dpf(6.2f), eh, mBlinkScale > 0.55f);
+                drawExpressivePillEye(canvas, rightCx, faceY, dpf(6.2f), eh, mBlinkScale > 0.55f);
             }
+
+            // LIVE ANIMATED MOUTH
+            float mouthY = cy + dpf(7.4f);
+            if (mExpression == EXPR_HAPPY) {
+                // Big joyful curved grin!
+                mMouthPaint.setStrokeWidth(dpf(1.9f));
+                mPath.reset();
+                mPath.moveTo(cx - dpf(6.2f), mouthY - dpf(1.2f));
+                mPath.quadTo(cx, mouthY + dpf(4.8f), cx + dpf(6.2f), mouthY - dpf(1.2f));
+                canvas.drawPath(mPath, mMouthPaint);
+
+            } else if (mExpression == EXPR_SURPRISED) {
+                // Cute little shocked "O" mouth
+                mMouthPaint.setStrokeWidth(dpf(1.8f));
+                canvas.drawCircle(cx, mouthY + dpf(0.5f), dpf(2.5f), mMouthPaint);
+
+            } else if (mExpression == EXPR_ERROR) {
+                // Zigzag worried/oops mouth
+                mMouthPaint.setStrokeWidth(dpf(1.8f));
+                mPath.reset();
+                mPath.moveTo(cx - dpf(6.5f), mouthY + dpf(1.2f));
+                mPath.lineTo(cx - dpf(3.2f), mouthY - dpf(1.6f));
+                mPath.lineTo(cx, mouthY + dpf(1.2f));
+                mPath.lineTo(cx + dpf(3.2f), mouthY - dpf(1.6f));
+                mPath.lineTo(cx + dpf(6.5f), mouthY + dpf(1.2f));
+                canvas.drawPath(mPath, mMouthPaint);
+
+            } else if (mState == STATE_RUNNING && mExpression == EXPR_FOCUSED) {
+                // Animated 3-bar talking/coding LED equalizer mouth!
+                for (int i = -1; i <= 1; i++) {
+                    float bx = cx + i * dpf(4.2f);
+                    float wave = (float) Math.abs(Math.sin(mTalkPhase + i * 1.15f));
+                    float bh = dpf(1.8f + wave * 3.2f);
+                    mBarRect.set(bx - dpf(1.2f), mouthY - bh / 2f, bx + dpf(1.2f), mouthY + bh / 2f);
+                    canvas.drawRoundRect(mBarRect, dpf(1.2f), dpf(1.2f), mEyePaint);
+                }
+
+            } else if (mExpression == EXPR_SCANNING) {
+                // Sleek flat radar pulse line
+                mMouthPaint.setStrokeWidth(dpf(1.5f));
+                float pulseW = dpf(4.0f + (float) Math.abs(Math.sin(mTalkPhase)) * 3.6f);
+                canvas.drawLine(cx - pulseW, mouthY, cx + pulseW, mouthY, mMouthPaint);
+
+            } else if (mExpression == EXPR_THINKING) {
+                // Cute puzzled sideways thinking mouth
+                mMouthPaint.setStrokeWidth(dpf(1.6f));
+                mPath.reset();
+                mPath.moveTo(cx - dpf(3.6f), mouthY + dpf(0.6f));
+                mPath.quadTo(cx, mouthY - dpf(0.8f), cx + dpf(3.6f), mouthY - dpf(0.2f));
+                canvas.drawPath(mPath, mMouthPaint);
+
+            } else if (mExpression == EXPR_SLEEPY) {
+                // Tiny peaceful breathing dot mouth
+                canvas.drawCircle(cx, mouthY + dpf(0.2f), dpf(1.3f + mBreath * 0.6f), mEyePaint);
+
+            } else if (mExpression == EXPR_WINK) {
+                // Cheeky smirk!
+                mMouthPaint.setStrokeWidth(dpf(1.7f));
+                mPath.reset();
+                mPath.moveTo(cx - dpf(3.8f), mouthY + dpf(0.2f));
+                mPath.quadTo(cx + dpf(1.2f), mouthY + dpf(2.8f), cx + dpf(5.0f), mouthY - dpf(1.2f));
+                canvas.drawPath(mPath, mMouthPaint);
+
+            } else {
+                // Friendly gentle idle smile
+                mMouthPaint.setStrokeWidth(dpf(1.6f));
+                mPath.reset();
+                mPath.moveTo(cx - dpf(4.0f), mouthY - dpf(0.3f));
+                mPath.quadTo(cx, mouthY + dpf(2.5f), cx + dpf(4.0f), mouthY - dpf(0.3f));
+                canvas.drawPath(mPath, mMouthPaint);
+            }
+
+            canvas.restore();
         }
 
-        private void drawPillEye(Canvas canvas, float ex, float ey, float w, float h) {
-            float glowPad = dpf(1.9f);
+        private void drawExpressivePillEye(Canvas canvas, float ex, float ey, float w, float h, boolean sparkle) {
+            float glowPad = dpf(1.8f);
             mEyeRect.set(ex - w / 2f - glowPad, ey - h / 2f - glowPad,
                 ex + w / 2f + glowPad, ey + h / 2f + glowPad);
             canvas.drawRoundRect(mEyeRect, (w + glowPad * 2) / 2f, (w + glowPad * 2) / 2f, mEyeGlowPaint);
 
             mEyeRect.set(ex - w / 2f, ey - h / 2f, ex + w / 2f, ey + h / 2f);
             canvas.drawRoundRect(mEyeRect, w / 2f, w / 2f, mEyePaint);
+
+            if (sparkle) {
+                canvas.drawCircle(ex - w * 0.16f, ey - h * 0.22f, dpf(1.05f), mSparklePaint);
+            }
+        }
+
+        private void drawHappyArcEye(Canvas canvas, float ex, float ey) {
+            mPath.reset();
+            mPath.moveTo(ex - dpf(3.5f), ey + dpf(1.6f));
+            mPath.quadTo(ex, ey - dpf(3.8f), ex + dpf(3.5f), ey + dpf(1.6f));
+            canvas.drawPath(mPath, mMouthPaint);
         }
     }
 
-    // ==================== Organic Robot Reactions & Animations ====================
+    // ==================== Organic Robot Life & Playful Reactions ====================
 
     private void startOrganicLife() {
+        if (mBreathAnimator == null) {
+            mBreathAnimator = ValueAnimator.ofFloat(0f, 1f);
+            mBreathAnimator.setDuration(2200);
+            mBreathAnimator.setRepeatMode(ValueAnimator.REVERSE);
+            mBreathAnimator.setRepeatCount(ValueAnimator.INFINITE);
+            mBreathAnimator.addUpdateListener(a -> {
+                if (mRobotView != null) mRobotView.setBreath((float) a.getAnimatedValue());
+            });
+            mBreathAnimator.start();
+        }
         mMainHandler.removeCallbacks(mBlinkLoopRunnable);
         mMainHandler.removeCallbacks(mIdleGlanceRunnable);
-        mMainHandler.postDelayed(mBlinkLoopRunnable, 1600);
+        mMainHandler.postDelayed(mBlinkLoopRunnable, 1500);
         mMainHandler.postDelayed(mIdleGlanceRunnable, 2800);
+        resetSleepTimer();
     }
 
-    private void performNaturalBlink() {
-        if (mBubbleView == null) return;
-        // Skip blink on happy/error static shapes; still reschedule loop
-        if (mExpression != EXPR_HAPPY && mExpression != EXPR_ERROR && mExpression != EXPR_SURPRISED) {
-            if (mBlinkAnimator != null) mBlinkAnimator.cancel();
-            mBlinkAnimator = ValueAnimator.ofFloat(1f, 0.12f, 1f);
-            mBlinkAnimator.setDuration(170);
-            mBlinkAnimator.addUpdateListener(a -> {
-                if (mBubbleView != null) mBubbleView.setBlinkScale((float) a.getAnimatedValue());
-            });
-            mBlinkAnimator.start();
+    private void resetSleepTimer() {
+        mMainHandler.removeCallbacks(mGoSleepyRunnable);
+        if (mState == STATE_IDLE) {
+            mMainHandler.postDelayed(mGoSleepyRunnable, SLEEPY_AFTER_IDLE_MS);
         }
-        long nextDelay = 2600L + mRandom.nextInt(3200);
+    }
+
+    private void enterSleepyMode() {
+        if (mState == STATE_IDLE && !mDragging && !mPhysicsRunning) {
+            mExpression = EXPR_SLEEPY;
+            animateLook(0f, 0.5f, 350);
+            if (mRobotView != null) mRobotView.invalidate();
+        }
+    }
+
+    private void wakeIfSleepy() {
+        if (mExpression == EXPR_SLEEPY) {
+            mExpression = EXPR_NORMAL;
+            animateLook(0f, 0f, 180);
+            if (mRobotView != null) mRobotView.invalidate();
+        }
+        resetSleepTimer();
+    }
+
+    private void performNaturalLife() {
+        if (mRobotView == null) return;
+        if (mExpression == EXPR_NORMAL || mExpression == EXPR_FOCUSED || mExpression == EXPR_THINKING) {
+            int roll = mRandom.nextInt(10);
+            if (mState == STATE_IDLE && roll == 0 && !mDragging && !mPhysicsRunning) {
+                // Occasional adorable playful wink!
+                triggerTempExpr(EXPR_WINK, 900);
+            } else if (roll == 1 || roll == 2) {
+                // Cute double-blink
+                triggerBlink(true);
+            } else {
+                triggerBlink(false);
+            }
+        }
+        long nextDelay = 2500L + mRandom.nextInt(3200);
         mMainHandler.postDelayed(mBlinkLoopRunnable, nextDelay);
     }
 
+    private void triggerBlink(boolean doubleBlink) {
+        if (mBlinkAnimator != null) mBlinkAnimator.cancel();
+        mBlinkAnimator = doubleBlink
+            ? ValueAnimator.ofFloat(1f, 0.1f, 1f, 0.1f, 1f)
+            : ValueAnimator.ofFloat(1f, 0.1f, 1f);
+        mBlinkAnimator.setDuration(doubleBlink ? 320 : 165);
+        mBlinkAnimator.addUpdateListener(a -> {
+            if (mRobotView != null) mRobotView.setBlinkScale((float) a.getAnimatedValue());
+        });
+        mBlinkAnimator.start();
+    }
+
     private void performIdleGlance() {
-        if (mBubbleView == null) return;
-        if (mState == STATE_IDLE && !mDragging && !mPhysicsRunning) {
-            float targetX = (mRandom.nextInt(3) - 1) * 2.2f; // -2.2, 0, or +2.2dp
+        if (mRobotView == null) return;
+        if (mState == STATE_IDLE && mExpression == EXPR_NORMAL && !mDragging && !mPhysicsRunning) {
+            float targetX = (mRandom.nextInt(3) - 1) * 2.4f;
             float targetY = mRandom.nextBoolean() ? 0f : -1.0f;
             animateLook(targetX, targetY, 260);
         }
-        long nextDelay = 3000L + mRandom.nextInt(3600);
+        long nextDelay = 3000L + mRandom.nextInt(3500);
         mMainHandler.postDelayed(mIdleGlanceRunnable, nextDelay);
     }
 
     private void animateLook(float targetX, float targetY, long durationMs) {
-        if (mBubbleView == null) return;
+        if (mRobotView == null) return;
         if (mGlanceAnimator != null) mGlanceAnimator.cancel();
-        float startX = mBubbleView.mLookX;
-        float startY = mBubbleView.mLookY;
+        float startX = mRobotView.mLookX;
+        float startY = mRobotView.mLookY;
         mGlanceAnimator = ValueAnimator.ofFloat(0f, 1f);
         mGlanceAnimator.setDuration(durationMs);
         mGlanceAnimator.setInterpolator(new DecelerateInterpolator());
         mGlanceAnimator.addUpdateListener(a -> {
             float f = (float) a.getAnimatedValue();
-            if (mBubbleView != null) {
-                mBubbleView.setLookX(startX + (targetX - startX) * f);
-                mBubbleView.setLookY(startY + (targetY - startY) * f);
+            if (mRobotView != null) {
+                mRobotView.setLookX(startX + (targetX - startX) * f);
+                mRobotView.setLookY(startY + (targetY - startY) * f);
             }
         });
         mGlanceAnimator.start();
     }
 
-    private void startRunningAnim() {
-        if (mSpinAnimator == null) {
-            mSpinAnimator = ValueAnimator.ofFloat(0f, 360f);
-            mSpinAnimator.setDuration(1050);
-            mSpinAnimator.setRepeatCount(ValueAnimator.INFINITE);
-            mSpinAnimator.setInterpolator(new LinearInterpolator());
-            mSpinAnimator.addUpdateListener(a -> {
-                if (mBubbleView != null) mBubbleView.setSpinAngle((float) a.getAnimatedValue());
+    private void startTalkAnim() {
+        if (mTalkAnimator == null) {
+            mTalkAnimator = ValueAnimator.ofFloat(0f, (float) (Math.PI * 2.0));
+            mTalkAnimator.setDuration(680);
+            mTalkAnimator.setRepeatCount(ValueAnimator.INFINITE);
+            mTalkAnimator.setInterpolator(new LinearInterpolator());
+            mTalkAnimator.addUpdateListener(a -> {
+                if (mRobotView != null) mRobotView.setTalkPhase((float) a.getAnimatedValue());
             });
         }
-        if (!mSpinAnimator.isRunning()) mSpinAnimator.start();
+        if (!mTalkAnimator.isRunning()) mTalkAnimator.start();
     }
 
-    private void stopRunningAnim() {
-        if (mSpinAnimator != null && mSpinAnimator.isRunning()) mSpinAnimator.cancel();
+    private void stopTalkAnim() {
+        if (mTalkAnimator != null && mTalkAnimator.isRunning()) mTalkAnimator.cancel();
         stopScanAnim();
     }
 
     private void startScanAnim() {
         if (mScanAnimator != null && mScanAnimator.isRunning()) return;
-        mScanAnimator = ValueAnimator.ofFloat(-2.8f, 2.8f);
-        mScanAnimator.setDuration(850);
+        mScanAnimator = ValueAnimator.ofFloat(-3.0f, 3.0f);
+        mScanAnimator.setDuration(820);
         mScanAnimator.setRepeatMode(ValueAnimator.REVERSE);
         mScanAnimator.setRepeatCount(ValueAnimator.INFINITE);
         mScanAnimator.addUpdateListener(a -> {
-            if (mBubbleView != null && mExpression == EXPR_SCANNING) {
-                mBubbleView.setLookX((float) a.getAnimatedValue());
-                mBubbleView.setLookY(0f);
+            if (mRobotView != null && mExpression == EXPR_SCANNING) {
+                mRobotView.setLookX((float) a.getAnimatedValue());
+                mRobotView.setLookY(0f);
             }
         });
         mScanAnimator.start();
@@ -766,37 +973,47 @@ public final class FloatingTerminalService extends Service implements Choreograp
         if (mScanAnimator != null && mScanAnimator.isRunning()) mScanAnimator.cancel();
     }
 
+    private void triggerHappyHop() {
+        if (mBounceAnimator != null) mBounceAnimator.cancel();
+        mBounceAnimator = ValueAnimator.ofFloat(0f, 5.5f, 0f, 2.4f, 0f);
+        mBounceAnimator.setDuration(520);
+        mBounceAnimator.setInterpolator(new DecelerateInterpolator());
+        mBounceAnimator.addUpdateListener(a -> {
+            if (mRobotView != null) mRobotView.setHopY((float) a.getAnimatedValue());
+        });
+        mBounceAnimator.start();
+    }
+
     private void triggerErrorShake() {
         if (mShakeAnimator != null) mShakeAnimator.cancel();
-        mShakeAnimator = ValueAnimator.ofFloat(0f, -3.2f, 3.2f, -2.2f, 2.2f, -1f, 0f);
-        mShakeAnimator.setDuration(360);
+        mShakeAnimator = ValueAnimator.ofFloat(0f, -3.5f, 3.5f, -2.5f, 2.5f, -1f, 0f);
+        mShakeAnimator.setDuration(380);
         mShakeAnimator.addUpdateListener(a -> {
-            if (mBubbleView != null) mBubbleView.setShakeX((float) a.getAnimatedValue());
+            if (mRobotView != null) mRobotView.setShakeX((float) a.getAnimatedValue());
         });
         mShakeAnimator.start();
     }
 
-    private void triggerSurpriseBounce(float dirX) {
+    private void triggerTempExpr(int tempExpr, long durationMs) {
         if (mExpression == EXPR_ERROR || mExpression == EXPR_HAPPY) return;
-        if (mExpression != EXPR_SURPRISED) {
+        if (mExpression != tempExpr) {
             mSavedExpression = mExpression;
         }
-        mExpression = EXPR_SURPRISED;
-        animateLook(clamp(dirX * 1.8f, -2.4f, 2.4f), -0.5f, 120);
-        if (mBubbleView != null) mBubbleView.invalidate();
-        mMainHandler.removeCallbacks(mClearSurpriseRunnable);
-        mMainHandler.postDelayed(mClearSurpriseRunnable, 360);
+        mExpression = tempExpr;
+        if (mRobotView != null) mRobotView.invalidate();
+        mMainHandler.removeCallbacks(mClearTempExprRunnable);
+        mMainHandler.postDelayed(mClearTempExprRunnable, durationMs);
     }
 
-    private void restoreFromSurprise() {
-        if (mExpression == EXPR_SURPRISED) {
-            mExpression = mSavedExpression;
-            animateLook(0f, 0f, 220);
-            if (mBubbleView != null) mBubbleView.invalidate();
+    private void restoreFromTempExpr() {
+        if (mExpression == EXPR_SURPRISED || mExpression == EXPR_WINK) {
+            mExpression = (mState == STATE_IDLE) ? EXPR_NORMAL : mSavedExpression;
+            animateLook(0f, 0f, 200);
+            if (mRobotView != null) mRobotView.invalidate();
         }
     }
 
-    // ==================== 60/120 FPS Carrom Physics ====================
+    // ==================== 60/120 FPS Carrom Physics + Dynamic Tilt ====================
 
     private void startPhysics(float vx, float vy) {
         mVelX = clamp(vx, -4200f, 4200f);
@@ -817,7 +1034,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
     @Override
     public void doFrame(long frameTimeNanos) {
-        if (!mPhysicsRunning || mBubbleView == null || mWindowManager == null) {
+        if (!mPhysicsRunning || mRobotView == null || mWindowManager == null) {
             mPhysicsRunning = false;
             return;
         }
@@ -838,8 +1055,12 @@ public final class FloatingTerminalService extends Service implements Choreograp
         mPosX += mVelX * dt;
         mPosY += mVelY * dt;
 
-        float minX = -mGlowPadPx + dp(4);
-        float maxX = mScreenW - mWindowSizePx + mGlowPadPx - dp(4);
+        // Playful dynamic banking head-tilt & antenna inertia bend!
+        mRobotView.setTiltDeg(clamp(mVelX * 0.008f, -13f, 13f));
+        mRobotView.setAntennaBend(clamp(-mVelX * 0.0038f, -6.5f, 6.5f));
+
+        float minX = -dp(6);
+        float maxX = mScreenW - mWindowSizePx + dp(6);
         boolean bounced = false;
         float bounceDirX = 0f;
         final float restitution = 0.62f;
@@ -866,17 +1087,18 @@ public final class FloatingTerminalService extends Service implements Choreograp
             bounced = true;
         }
 
-        if (bounced && Math.hypot(mVelX, mVelY) > 260f) {
-            triggerSurpriseBounce(bounceDirX);
+        if (bounced && Math.hypot(mVelX, mVelY) > 250f) {
+            triggerTempExpr(EXPR_SURPRISED, 460);
+            animateLook(clamp(bounceDirX * 2.0f, -2.5f, 2.5f), -0.5f, 120);
             try {
-                mBubbleView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                mRobotView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             } catch (Exception ignored) {}
         }
 
         mParams.x = Math.round(mPosX);
         mParams.y = Math.round(mPosY);
         try {
-            mWindowManager.updateViewLayout(mBubbleView, mParams);
+            mWindowManager.updateViewLayout(mRobotView, mParams);
         } catch (Exception ignored) {
             stopPhysics();
             return;
@@ -886,9 +1108,8 @@ public final class FloatingTerminalService extends Service implements Choreograp
             Choreographer.getInstance().postFrameCallback(this);
         } else {
             mPhysicsRunning = false;
-            if (!mDragging && mState != STATE_IDLE && !mActiveText.isEmpty()) {
-                showOrUpdateBareText(mState, mActiveText);
-            }
+            mRobotView.setTiltDeg(0f);
+            mRobotView.setAntennaBend(0f);
         }
     }
 
@@ -896,19 +1117,18 @@ public final class FloatingTerminalService extends Service implements Choreograp
         return Math.max(min, Math.min(max, v));
     }
 
-    // ==================== agy-Smart Live Terminal Status Parsing ====================
+    // ==================== agy-Smart Live Mood Detection (Zero Text Output) ====================
 
     private void scheduleStatusParse() {
         mMainHandler.removeCallbacks(mParseRunnable);
         mMainHandler.postDelayed(mParseRunnable, 220);
         mMainHandler.removeCallbacks(mIdleDoneRunnable);
-        long idleTimeout = mInTuiSession ? IDLE_DONE_TUI_MS : IDLE_DONE_NORMAL_MS;
-        mMainHandler.postDelayed(mIdleDoneRunnable, idleTimeout);
+        mMainHandler.postDelayed(mIdleDoneRunnable, mInTuiSession ? IDLE_DONE_TUI_MS : IDLE_DONE_NORMAL_MS);
     }
 
     private void parseAndUpdateStatus() {
         TerminalSession session = sTargetSession;
-        if (session == null || mBubbleView == null) return;
+        if (session == null || mRobotView == null) return;
         TerminalEmulator emu = session.getEmulator();
         if (emu == null) return;
         TerminalBuffer screen = emu.getScreen();
@@ -926,8 +1146,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
         if (raw == null || raw.trim().isEmpty()) return;
 
-        String rawLower = raw.toLowerCase(Locale.US);
-        mInTuiSession = isTuiScreen(rawLower);
+        mInTuiSession = isTuiScreen(raw.toLowerCase(Locale.US));
 
         String[] lines = raw.split("\\r?\\n");
         String fallbackLine = "";
@@ -948,12 +1167,9 @@ public final class FloatingTerminalService extends Service implements Choreograp
             if (isTuiChromeLine(cleaned)) continue;
 
             sawNonChromeBottom = true;
-            String compact = compactDisplayLine(cleaned);
-            if (compact.isEmpty()) continue;
-
-            if (fallbackLine.isEmpty()) fallbackLine = compact;
-            if (isHighSignalActivity(compact)) {
-                activityLine = compact;
+            if (fallbackLine.isEmpty()) fallbackLine = cleaned;
+            if (isHighSignalActivity(cleaned)) {
+                activityLine = cleaned;
                 break;
             }
             if (!fallbackLine.isEmpty() && lines.length - i > 8) break;
@@ -969,21 +1185,18 @@ public final class FloatingTerminalService extends Service implements Choreograp
             boolean newlyErrored = (mState != STATE_ERROR);
             mWasActive = false;
             mLastMeaningfulLine = bestLine;
-            applyState(STATE_ERROR, EXPR_ERROR, bestLine, newlyErrored);
+            applyState(STATE_ERROR, EXPR_ERROR, newlyErrored);
             mMainHandler.removeCallbacks(mHideToIdleRunnable);
             mMainHandler.postDelayed(mHideToIdleRunnable, 4800);
         } else if ((isPromptAtBottom && mWasActive) || (looksDone && mInTuiSession && mWasActive)) {
             mWasActive = false;
-            String doneMsg = bestLine.toLowerCase(Locale.US).startsWith("done")
-                ? bestLine : "Done · " + bestLine;
-            applyState(STATE_DONE, EXPR_HAPPY, doneMsg, true);
+            applyState(STATE_DONE, EXPR_HAPPY, true);
             mMainHandler.removeCallbacks(mHideToIdleRunnable);
             mMainHandler.postDelayed(mHideToIdleRunnable, 3800);
         } else if (!isPromptAtBottom) {
             mWasActive = true;
             mLastMeaningfulLine = bestLine;
-            int expr = pickRobotExpression(bestLine);
-            applyState(STATE_RUNNING, expr, bestLine, false);
+            applyState(STATE_RUNNING, pickRobotExpression(bestLine), false);
             mMainHandler.removeCallbacks(mHideToIdleRunnable);
 
             mMainHandler.removeCallbacks(mIdleDoneRunnable);
@@ -994,9 +1207,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
     private void markDoneIfQuiet() {
         if (!mWasActive) return;
         mWasActive = false;
-        String base = mLastMeaningfulLine.isEmpty() ? "Done" : mLastMeaningfulLine;
-        String doneMsg = base.toLowerCase(Locale.US).startsWith("done") ? base : "Done · " + base;
-        applyState(STATE_DONE, EXPR_HAPPY, doneMsg, true);
+        applyState(STATE_DONE, EXPR_HAPPY, true);
         mMainHandler.removeCallbacks(mHideToIdleRunnable);
         mMainHandler.postDelayed(mHideToIdleRunnable, 3600);
     }
@@ -1093,177 +1304,65 @@ public final class FloatingTerminalService extends Service implements Choreograp
         return s;
     }
 
-    private String compactDisplayLine(String line) {
-        return line
-            .replace("/data/data/com.termuxultra.free/files/home", "~")
-            .replace("/data/data/com.termux/files/home", "~")
-            .replace("/storage/emulated/0", "sdcard")
-            .trim();
-    }
-
     private boolean isShellPrompt(String line) {
         return line.equals("$") || line.equals("#") || line.endsWith(" $") ||
             line.endsWith(" #") || line.equals("~ $") || line.equals("~ #") ||
             line.matches("^\\S+\\s*[\\$#]$");
     }
 
-    // ==================== State & Bare Cardless Floating Text ====================
-
-    private void applyState(int newState, int newExpr, String text, boolean hapticFeedback) {
-        boolean exprChanged = (newExpr != mExpression);
+    private void applyState(int newState, int newExpr, boolean hapticFeedback) {
+        mMainHandler.removeCallbacks(mGoSleepyRunnable);
         mState = newState;
         mExpression = newExpr;
         mSavedExpression = newExpr;
-        mActiveText = text == null ? "" : text;
 
         if (newState == STATE_RUNNING) {
-            startRunningAnim();
+            startTalkAnim();
             if (newExpr == EXPR_SCANNING) {
                 startScanAnim();
             } else {
                 stopScanAnim();
                 if (newExpr == EXPR_THINKING) {
-                    animateLook(mRandom.nextBoolean() ? -1.4f : 1.4f, -1.2f, 240);
+                    animateLook(mRandom.nextBoolean() ? -1.8f : 1.8f, -1.2f, 240);
                 } else {
-                    animateLook(0f, 0f, 200);
+                    animateLook(0f, 0f, 180);
                 }
             }
         } else {
-            stopRunningAnim();
+            stopTalkAnim();
             animateLook(0f, 0f, 180);
-            if (newState == STATE_DONE && exprChanged && mBubbleView != null) {
-                // Playful subtle happy bounce
-                mBubbleView.animate().scaleX(1.1f).scaleY(1.1f).setDuration(140)
-                    .withEndAction(() -> {
-                        if (mBubbleView != null) {
-                            mBubbleView.animate().scaleX(1f).scaleY(1f).setDuration(220)
-                                .setInterpolator(new OvershootInterpolator(1.6f)).start();
-                        }
-                    }).start();
+            if (newState == STATE_DONE && hapticFeedback) {
+                triggerHappyHop();
             } else if (newState == STATE_ERROR && hapticFeedback) {
                 triggerErrorShake();
             }
-            if (mBubbleView != null) mBubbleView.invalidate();
+            if (mRobotView != null) mRobotView.invalidate();
         }
 
-        if (hapticFeedback && mBubbleView != null) {
+        if (hapticFeedback && mRobotView != null) {
             try {
-                mBubbleView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                mRobotView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 if (newState == STATE_ERROR) {
                     mMainHandler.postDelayed(() -> {
-                        if (mBubbleView != null) {
+                        if (mRobotView != null) {
                             try {
-                                mBubbleView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                                mRobotView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                             } catch (Exception ignored) {}
                         }
                     }, 110);
                 }
             } catch (Exception ignored) {}
         }
-
-        if (!mDragging && !mPhysicsRunning && !mActiveText.isEmpty() && newState != STATE_IDLE) {
-            showOrUpdateBareText(newState, mActiveText);
-        }
-    }
-
-    private void showOrUpdateBareText(int state, String text) {
-        if (mStatusTextView == null || mWindowManager == null) return;
-
-        int textColor = Color.parseColor("#FFF8FAFC");
-        if (state == STATE_DONE) {
-            textColor = Color.parseColor("#FFBBF7D0");
-        } else if (state == STATE_ERROR) {
-            textColor = Color.parseColor("#FFFECACA");
-        } else if (state == STATE_RUNNING) {
-            textColor = Color.parseColor("#FFE0F2FE");
-        }
-        mStatusTextView.setTextColor(textColor);
-
-        String prevText = mStatusTextView.getText() == null ? "" : mStatusTextView.getText().toString();
-        boolean changed = !text.equals(prevText);
-        mStatusTextView.setText(text);
-
-        positionBareText();
-
-        if (!mTextVisible) {
-            mTextVisible = true;
-            mStatusTextView.setVisibility(View.VISIBLE);
-            mStatusTextView.animate().cancel();
-            mStatusTextView.setAlpha(0f);
-            mStatusTextView.setTranslationY(dp(4));
-            mStatusTextView.animate()
-                .alpha(1f).translationY(0f)
-                .setDuration(200)
-                .setInterpolator(new DecelerateInterpolator())
-                .start();
-        } else if (changed) {
-            mStatusTextView.animate().cancel();
-            mStatusTextView.setAlpha(0.25f);
-            mStatusTextView.setTranslationY(dp(3));
-            mStatusTextView.animate()
-                .alpha(1f).translationY(0f)
-                .setDuration(180)
-                .setInterpolator(new DecelerateInterpolator())
-                .start();
-        }
-    }
-
-    private void positionBareText() {
-        int maxW = Math.min(dp(156), mScreenW - dp(24));
-        mStatusTextView.setMaxWidth(maxW);
-        mStatusTextView.measure(
-            View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST),
-            View.MeasureSpec.makeMeasureSpec(dp(32), View.MeasureSpec.AT_MOST)
-        );
-        int textW = Math.max(dp(24), Math.min(maxW, mStatusTextView.getMeasuredWidth()));
-        int textH = Math.max(dp(16), mStatusTextView.getMeasuredHeight());
-
-        float circleCenterX = mPosX + mWindowSizePx / 2f;
-        float circleTopY = mPosY + mGlowPadPx;
-        float circleBottomY = circleTopY + mCircleDiameterPx;
-        boolean showBelow = circleTopY < (mMinY + textH + dp(10));
-
-        float textY = showBelow ? (circleBottomY + dp(5)) : (circleTopY - textH - dp(6));
-        textY = clamp(textY, mMinY, Math.max(mMinY, mScreenH - textH - dp(12)));
-
-        float textX = circleCenterX - textW / 2f;
-        textX = clamp(textX, dp(10), Math.max(dp(10), mScreenW - textW - dp(10)));
-
-        mTextParams.width = textW;
-        mTextParams.height = ViewGroup.LayoutParams.WRAP_CONTENT;
-        mTextParams.x = Math.round(textX);
-        mTextParams.y = Math.round(textY);
-
-        try {
-            mWindowManager.updateViewLayout(mStatusTextView, mTextParams);
-        } catch (Exception ignored) {}
-    }
-
-    private void hideBareTextOnly() {
-        if (!mTextVisible) return;
-        mTextVisible = false;
-        if (mStatusTextView != null) {
-            mStatusTextView.animate().cancel();
-            mStatusTextView.animate()
-                .alpha(0f)
-                .setDuration(130)
-                .withEndAction(() -> {
-                    if (!mTextVisible && mStatusTextView != null) {
-                        mStatusTextView.setVisibility(View.GONE);
-                    }
-                }).start();
-        }
     }
 
     private void resetToIdle() {
-        hideBareTextOnly();
         mState = STATE_IDLE;
         mExpression = EXPR_NORMAL;
         mSavedExpression = EXPR_NORMAL;
-        mActiveText = "";
-        stopRunningAnim();
-        animateLook(0f, 0f, 220);
-        if (mBubbleView != null) mBubbleView.invalidate();
+        stopTalkAnim();
+        animateLook(0f, 0f, 240);
+        if (mRobotView != null) mRobotView.invalidate();
+        resetSleepTimer();
     }
 
     private void showDismissZone(boolean show) {
@@ -1289,6 +1388,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
         private VelocityTracker mVelocityTracker;
         private float mStartRawX, mStartRawY;
         private float mStartPosX, mStartPosY;
+        private float mLastRawX;
         private long mDownTime;
         private boolean mMoved;
 
@@ -1297,19 +1397,20 @@ public final class FloatingTerminalService extends Service implements Choreograp
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     stopPhysics();
+                    wakeIfSleepy();
                     mDragging = true;
                     mMoved = false;
                     mDownTime = System.currentTimeMillis();
                     mStartRawX = e.getRawX();
                     mStartRawY = e.getRawY();
+                    mLastRawX = mStartRawX;
                     mStartPosX = mPosX;
                     mStartPosY = mPosY;
                     if (mVelocityTracker != null) mVelocityTracker.recycle();
                     mVelocityTracker = VelocityTracker.obtain();
                     mVelocityTracker.addMovement(e);
 
-                    mBubbleView.animate().scaleX(0.91f).scaleY(0.91f).setDuration(90).start();
-                    hideBareTextOnly();
+                    mRobotView.animate().scaleX(0.91f).scaleY(0.91f).setDuration(90).start();
                     showDismissZone(true);
                     return true;
 
@@ -1322,12 +1423,18 @@ public final class FloatingTerminalService extends Service implements Choreograp
                     }
                     float dx = e.getRawX() - mStartRawX;
                     float dy = e.getRawY() - mStartRawY;
+                    float stepX = e.getRawX() - mLastRawX;
+                    mLastRawX = e.getRawX();
                     if (Math.hypot(dx, dy) > dp(8)) mMoved = true;
 
-                    // Playfully glance in drag direction!
-                    if (mMoved && mExpression != EXPR_HAPPY && mExpression != EXPR_ERROR && mBubbleView != null) {
-                        mBubbleView.setLookX(clamp(dx * 0.03f, -2.6f, 2.6f));
-                        mBubbleView.setLookY(clamp(dy * 0.02f, -1.8f, 1.8f));
+                    // Playful eye tracking + live head tilt + springy antenna sway!
+                    if (mMoved && mRobotView != null) {
+                        mRobotView.setTiltDeg(clamp(stepX * 0.45f, -12f, 12f));
+                        mRobotView.setAntennaBend(clamp(-stepX * 0.25f, -6.5f, 6.5f));
+                        if (mExpression != EXPR_HAPPY && mExpression != EXPR_ERROR) {
+                            mRobotView.setLookX(clamp(dx * 0.03f, -2.6f, 2.6f));
+                            mRobotView.setLookY(clamp(dy * 0.02f, -1.8f, 1.8f));
+                        }
                     }
 
                     mPosX = mStartPosX + dx;
@@ -1335,7 +1442,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
                     mParams.x = Math.round(mPosX);
                     mParams.y = Math.round(mPosY);
                     try {
-                        mWindowManager.updateViewLayout(mBubbleView, mParams);
+                        mWindowManager.updateViewLayout(mRobotView, mParams);
                     } catch (Exception ignored) {}
 
                     float centerX = mPosX + mWindowSizePx / 2f;
@@ -1348,7 +1455,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
                         if (nowOver) {
                             mDismissBg.setColor(Color.parseColor("#DDE11D48"));
                             mDismissZone.animate().scaleX(1.22f).scaleY(1.22f).setDuration(120).start();
-                            try { mBubbleView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); } catch (Exception ignored) {}
+                            try { mRobotView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); } catch (Exception ignored) {}
                         } else {
                             mDismissBg.setColor(Color.parseColor("#CC141414"));
                             mDismissZone.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
@@ -1359,8 +1466,8 @@ public final class FloatingTerminalService extends Service implements Choreograp
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     mDragging = false;
-                    mBubbleView.animate().scaleX(1f).scaleY(1f).setDuration(160)
-                        .setInterpolator(new OvershootInterpolator(1.5f)).start();
+                    mRobotView.animate().scaleX(1f).scaleY(1f).setDuration(180)
+                        .setInterpolator(new OvershootInterpolator(1.6f)).start();
 
                     if (mOverDismiss) {
                         mOverDismiss = false;
@@ -1381,6 +1488,7 @@ public final class FloatingTerminalService extends Service implements Choreograp
 
                     long elapsed = System.currentTimeMillis() - mDownTime;
                     if (!mMoved && elapsed < 350) {
+                        triggerTempExpr(EXPR_WINK, 500);
                         openFullApp();
                         return true;
                     }
@@ -1388,10 +1496,9 @@ public final class FloatingTerminalService extends Service implements Choreograp
                     if (Math.hypot(vx, vy) > 160f) {
                         startPhysics(vx, vy);
                     } else {
+                        mRobotView.setTiltDeg(0f);
+                        mRobotView.setAntennaBend(0f);
                         animateLook(0f, 0f, 220);
-                        if (mState != STATE_IDLE && !mActiveText.isEmpty()) {
-                            showOrUpdateBareText(mState, mActiveText);
-                        }
                     }
                     return true;
 
@@ -1413,16 +1520,16 @@ public final class FloatingTerminalService extends Service implements Choreograp
     public void onDestroy() {
         super.onDestroy();
         stopPhysics();
-        stopRunningAnim();
+        stopTalkAnim();
+        if (mBreathAnimator != null) mBreathAnimator.cancel();
         if (mBlinkAnimator != null) mBlinkAnimator.cancel();
         if (mGlanceAnimator != null) mGlanceAnimator.cancel();
         if (mShakeAnimator != null) mShakeAnimator.cancel();
+        if (mBounceAnimator != null) mBounceAnimator.cancel();
         mMainHandler.removeCallbacksAndMessages(null);
-        safeRemoveView(mBubbleView);
-        safeRemoveView(mStatusTextView);
+        safeRemoveView(mRobotView);
         safeRemoveView(mDismissZone);
-        mBubbleView = null;
-        mStatusTextView = null;
+        mRobotView = null;
         mDismissZone = null;
         if (sInstance == this) sInstance = null;
     }
