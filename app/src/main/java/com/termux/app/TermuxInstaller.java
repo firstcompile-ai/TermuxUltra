@@ -624,7 +624,7 @@ final class TermuxInstaller {
         File prootDir = new File(baseDir, "ultra-proot");
         File ultraLogin = new File(prootDir, "bin/ultra-login");
         File prootBin = new File(prootDir, "bin/proot");
-        File versionMarker = new File(prootDir, ".version_v8");
+        File versionMarker = new File(prootDir, ".version_v9");
 
         if (versionMarker.isFile() && prootBin.canExecute() && ultraLogin.canExecute()) {
             return;
@@ -761,16 +761,37 @@ final class TermuxInstaller {
             String agyShimScript =
                 "#!/data/data/com.termux/files/usr/bin/bash\n" +
                 "REAL_AGY=\"\"\n" +
-                "if [ -x \"$HOME/.local/bin/agy\" ]; then\n" +
-                "  REAL_AGY=\"$HOME/.local/bin/agy\"\n" +
-                "elif [ -x \"$PREFIX/bin/agy\" ]; then\n" +
-                "  REAL_AGY=\"$PREFIX/bin/agy\"\n" +
-                "else\n" +
+                "WRAPPER_AGY=\"\"\n" +
+                "pick_if_real() {\n" +
+                "  local cand=\"$1\"\n" +
+                "  if [ -f \"$cand\" ] && [ -x \"$cand\" ]; then\n" +
+                "    local sz\n" +
+                "    sz=$(wc -c < \"$cand\" 2>/dev/null || echo 0)\n" +
+                "    if [ \"$sz\" -gt 1048576 ]; then\n" +
+                "      REAL_AGY=\"$cand\"\n" +
+                "      return 0\n" +
+                "    elif [ -z \"$WRAPPER_AGY\" ]; then\n" +
+                "      WRAPPER_AGY=\"$cand\"\n" +
+                "    fi\n" +
+                "  fi\n" +
+                "  return 1\n" +
+                "}\n" +
+                "pick_if_real \"$HOME/.local/bin/agy\" || \\\n" +
+                "pick_if_real \"$PREFIX/bin/agy\" || \\\n" +
+                "pick_if_real \"$HOME/.gemini/antigravity-cli/bin/agy\" || \\\n" +
+                "pick_if_real \"$PREFIX/libexec/agy/agy\" || \\\n" +
+                "pick_if_real \"$PREFIX/lib/agy/agy\" || \\\n" +
+                "pick_if_real \"$PREFIX/share/agy/agy\" || true\n" +
+                "if [ -z \"$REAL_AGY\" ]; then\n" +
                 "  IFS=':' read -ra DIRS <<< \"$PATH\"\n" +
                 "  for d in \"${DIRS[@]}\"; do\n" +
                 "    case \"$d\" in *\"/ultra-proot/shims\"*) continue ;; esac\n" +
-                "    if [ -x \"$d/agy\" ]; then REAL_AGY=\"$d/agy\"; break; fi\n" +
+                "    if pick_if_real \"$d/agy\"; then break; fi\n" +
                 "  done\n" +
+                "fi\n" +
+                "if [ -z \"$REAL_AGY\" ] && [ -n \"$WRAPPER_AGY\" ]; then\n" +
+                "  # Only fallback to tiny wrapper if no real >1MB binary was located\n" +
+                "  REAL_AGY=\"$WRAPPER_AGY\"\n" +
                 "fi\n" +
                 "if [ -z \"$REAL_AGY\" ]; then\n" +
                 "  echo \"agy: command not found\" >&2\n" +
@@ -781,6 +802,7 @@ final class TermuxInstaller {
                 "if [ -r \"$MODE_FILE\" ]; then\n" +
                 "  MODE=\"$(head -n1 \"$MODE_FILE\" 2>/dev/null | tr -d ' \\r\\n\\t' | tr '[:upper:]' '[:lower:]')\"\n" +
                 "fi\n" +
+                "# Always respect --dangerously-skip-permissions only in full-access mode\n" +
                 "HAS_OVERRIDE=0\n" +
                 "for arg in \"$@\"; do\n" +
                 "  case \"$arg\" in\n" +

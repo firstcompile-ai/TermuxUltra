@@ -51,6 +51,7 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
 
     private ListPreference mModePref;
     private Preference mPreviewPref;
+    private Preference mBinaryPref;
 
     @Override
     public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
@@ -61,6 +62,9 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
 
         mModePref = findPreference("agent_permission_mode");
         mPreviewPref = findPreference("agent_permission_preview");
+        mBinaryPref = findPreference("agent_binary_status");
+
+        updateDetectedBinarySummary();
 
         String currentMode = readSavedMode();
         if (mModePref != null) {
@@ -151,6 +155,32 @@ public class TermuxPermissionsPreferencesFragment extends PreferenceFragmentComp
             Logger.logError(LOG_TAG, "Failed cleaning conflicting agy alias: " + e.getMessage());
             return false;
         }
+    }
+
+    private void updateDetectedBinarySummary() {
+        if (mBinaryPref == null) return;
+        File home = new File(TermuxConstants.TERMUX_HOME_DIR_PATH);
+        File prefix = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH);
+        File localBin = new File(home, ".local/bin/agy");
+        File usrBin = new File(prefix, "bin/agy");
+
+        File chosen = null;
+        if (localBin.isFile() && localBin.canExecute()) {
+            chosen = localBin;
+        } else if (usrBin.isFile() && usrBin.canExecute()) {
+            chosen = usrBin;
+        }
+
+        if (chosen == null) {
+            mBinaryPref.setSummary("Not found in ~/.local/bin/agy or $PREFIX/bin/agy");
+            return;
+        }
+
+        long bytes = chosen.length();
+        String sizeStr = bytes >= 1024 * 1024
+            ? (bytes / (1024 * 1024)) + " MB (real binary)"
+            : (bytes / 1024) + " KB (wrapper detected — may override flags!)";
+        mBinaryPref.setSummary(chosen.getAbsolutePath() + " · " + sizeStr);
     }
 
     private void updateUiForMode(@NonNull String mode) {

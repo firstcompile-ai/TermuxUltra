@@ -15,7 +15,14 @@
         <Preference
             app:key="agent_permission_preview"
             app:title="Active agy settings"
-            app:summary="agentMode=&quot;&quot; · toolPermission=&quot;request-review&quot;"
+            app:summary="agentMode=&quot;&quot; · toolPermission=&quot;strict&quot;"
+            app:selectable="false"
+            app:persistent="false"/>
+
+        <Preference
+            app:key="agent_binary_status"
+            app:title="Detected agy binary"
+            app:summary="Checking..."
             app:selectable="false"
             app:persistent="false"/>
 
