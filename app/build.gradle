@@ -38,14 +38,15 @@ android {
 
         implementation project(":terminal-view")
         implementation project(":termux-shared")
+        implementation project(":jarvis")
     }
 
     defaultConfig {
         applicationId "com.termuxultra.free"
         minSdkVersion project.properties.minSdkVersion.toInteger()
         targetSdkVersion project.properties.targetSdkVersion.toInteger()
-        versionCode 35
-        versionName "2.6.0"
+        versionCode 36
+        versionName "2.7.0"
 
         if (appVersionName) versionName = appVersionName
         validateVersionName(versionName)

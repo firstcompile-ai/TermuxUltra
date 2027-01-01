@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="jarvis_app_name">JARVIS</string>
+    <string name="jarvis_drawer_label">JARVIS</string>
+    <string name="jarvis_notif_channel_name">JARVIS Assistant</string>
+    <string name="jarvis_notif_channel_desc">Persistent floating bubble, voice session, and background tasks</string>
+</resources>

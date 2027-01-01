@@ -65,7 +65,7 @@ import java.util.List;
  * Optionally may hold a wake and a wifi lock, in which case that is shown in the notification - see
  * {@link #buildNotification()}.
  */
-public final class TermuxService extends Service implements AppShell.AppShellClient, TermuxSession.TermuxSessionClient {
+public final class TermuxService extends Service implements AppShell.AppShellClient, TermuxSession.TermuxSessionClient, com.termuxultra.jarvis.pty.JarvisPtyHost {
 
     /** This service is only bound from inside the same process and never uses IPC. */
     class LocalBinder extends Binder {
@@ -120,6 +120,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         runStartForeground();
 
         SystemEventReceiver.registerPackageUpdateEvents(this);
+        com.termuxultra.jarvis.pty.JarvisPtyRegistry.INSTANCE.setHost(this);
     }
 
     @SuppressLint("Wakelock")
@@ -178,8 +179,45 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         TermuxShellManager.onAppExit(this);
 
         SystemEventReceiver.unregisterPackageUpdateEvents(this);
+        if (com.termuxultra.jarvis.pty.JarvisPtyRegistry.INSTANCE.getHost() == this) {
+            com.termuxultra.jarvis.pty.JarvisPtyRegistry.INSTANCE.setHost(null);
+        }
 
         runStopForeground();
+    }
+
+    // ---- JarvisPtyHost implementation ----
+
+    @Override
+    public int getActiveSessionCount() {
+        return getTermuxSessionsSize();
+    }
+
+    @Override
+    public boolean openVisibleSession(@NonNull String sessionName, @Nullable String initialCommand, @Nullable String cwd) {
+        try {
+            String[] args = (initialCommand != null && !initialCommand.trim().isEmpty())
+                ? new String[]{"-c", initialCommand} : null;
+            TermuxSession session = createTermuxSession(null, args, null, cwd, false, "JARVIS:" + sessionName);
+            return session != null;
+        } catch (Exception e) {
+            Logger.logError(LOG_TAG, "Jarvis openVisibleSession failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    @Override
+    public int killJarvisSessions() {
+        int killed = 0;
+        List<TermuxSession> sessions = getTermuxSessions();
+        for (TermuxSession s : new ArrayList<>(sessions)) {
+            ExecutionCommand ec = s.getExecutionCommand();
+            if (ec != null && ec.shellName != null && ec.shellName.startsWith("JARVIS:")) {
+                s.killIfExecuting(this, true);
+                killed++;
+            }
+        }
+        return killed;
     }
 
     @Override
