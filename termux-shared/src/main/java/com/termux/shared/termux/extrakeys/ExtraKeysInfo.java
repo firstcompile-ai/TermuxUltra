@@ -134,8 +134,23 @@ public class ExtraKeysInfo {
     private ExtraKeyButton[][] initExtraKeysInfo(@NonNull String propertiesInfo,
                                                  @NonNull ExtraKeysConstants.ExtraKeyDisplayMap extraKeyDisplayMap,
                                                  @NonNull ExtraKeysConstants.ExtraKeyDisplayMap extraKeyAliasMap) throws JSONException {
+        String sanitized = sanitizePropertiesInfo(propertiesInfo);
+        if (sanitized.isEmpty()) {
+            throw new JSONException("Empty extra-keys configuration");
+        }
+
         // Convert String propertiesInfo to Array of Arrays
-        JSONArray arr = new JSONArray(propertiesInfo);
+        JSONArray arr;
+        try {
+            arr = new JSONArray(sanitized);
+        } catch (JSONException e) {
+            // Handle over-escaped double quotes (e.g. [[\"ESC\"]]) when no unescaped double quote is present
+            if (sanitized.contains("\\\"") && !hasUnescapedDoubleQuote(sanitized)) {
+                arr = new JSONArray(sanitized.replace("\\\"", "\""));
+            } else {
+                throw e;
+            }
+        }
         Object[][] matrix = new Object[arr.length()][];
         for (int i = 0; i < arr.length(); i++) {
             JSONArray line = arr.getJSONArray(i);
@@ -188,6 +203,104 @@ public class ExtraKeysInfo {
             throw new JSONException("An key in the extra-key matrix must be a string or an object");
         }
         return jobject;
+    }
+
+    /**
+     * Normalize raw extra-keys property text before JSON parsing:
+     * normalizes line endings, joins backslash-escaped line continuations,
+     * removes full-line '#' comments outside quoted strings, and trims whitespace.
+     */
+    @NonNull
+    public static String sanitizePropertiesInfo(String propertiesInfo) {
+        if (propertiesInfo == null) {
+            return "";
+        }
+
+        String normalized = propertiesInfo.replace("\r\n", "\n").replace("\r", "\n");
+        StringBuilder out = new StringBuilder(normalized.length());
+        boolean inSingle = false;
+        boolean inDouble = false;
+        boolean escaped = false;
+        boolean atLineStart = true;
+        int len = normalized.length();
+
+        for (int i = 0; i < len; i++) {
+            char c = normalized.charAt(i);
+
+            if (escaped) {
+                if (!inSingle && !inDouble && c == '\n') {
+                    // Escaped line continuation outside quotes: replace with a single space
+                    out.append(' ');
+                    atLineStart = true;
+                } else {
+                    out.append('\\').append(c);
+                    atLineStart = false;
+                }
+                escaped = false;
+                continue;
+            }
+
+            if (c == '\\') {
+                escaped = true;
+                continue;
+            }
+
+            if (!inSingle && !inDouble) {
+                if (atLineStart && (c == ' ' || c == '\t')) {
+                    continue;
+                }
+                if (atLineStart && c == '#') {
+                    // Skip commented line up to (not including) newline
+                    while (i + 1 < len && normalized.charAt(i + 1) != '\n') {
+                        i++;
+                    }
+                    continue;
+                }
+                if (c == '\n') {
+                    out.append(' ');
+                    atLineStart = true;
+                    continue;
+                }
+                if (c == '\'') {
+                    inSingle = true;
+                } else if (c == '"') {
+                    inDouble = true;
+                }
+                out.append(c);
+                atLineStart = false;
+            } else {
+                if (inSingle && c == '\'') {
+                    inSingle = false;
+                } else if (inDouble && c == '"') {
+                    inDouble = false;
+                }
+                out.append(c);
+                if (c == '\n') {
+                    atLineStart = false;
+                }
+            }
+        }
+
+        if (escaped) {
+            out.append('\\');
+        }
+
+        return out.toString().trim();
+    }
+
+    private static boolean hasUnescapedDoubleQuote(@NonNull String value) {
+        boolean escaped = false;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if (c == '"') {
+                return true;
+            }
+        }
+        return false;
     }
 
     public ExtraKeyButton[][] getMatrix() {

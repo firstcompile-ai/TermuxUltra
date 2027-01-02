@@ -552,8 +552,8 @@ final class TermuxInstaller {
                 "# Termux Ultra default configuration (v3)\n" +
                 "# Edit freely — your changes are preserved across updates.\n\n" +
                 "extra-keys = [ \\\n" +
-                "  ['DRAWER','ATTACH','ESC',{key:'/',popup:'\\\\'},{key:'-',popup:'_'},{key:'UP',popup:'PGUP'},{key:'END',popup:'HOME'}], \\\n" +
-                "  ['KEYBOARD','TAB','CTRL','ALT','LEFT',{key:'DOWN',popup:'PGDN'},'RIGHT'] \\\n" +
+                "  [\"ESC\",\"ATTACH\",\"DRAWER\",{\"key\":\"/\",\"popup\":\"\\\\\\\\\"},{\"key\":\"-\",\"popup\":\"_\"},{\"key\":\"UP\",\"popup\":\"PGUP\"},{\"key\":\"END\",\"popup\":\"HOME\"}], \\\n" +
+                "  [\"KEYBOARD\",\"TAB\",\"CTRL\",\"ALT\",\"LEFT\",{\"key\":\"DOWN\",\"popup\":\"PGDN\"},\"RIGHT\"] \\\n" +
                 "]\n\n" +
                 "use-black-ui = true\n" +
                 "bell-character = ignore\n" +

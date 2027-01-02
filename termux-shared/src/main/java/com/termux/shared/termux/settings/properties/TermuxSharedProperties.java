@@ -9,6 +9,7 @@ import com.termux.shared.data.DataUtils;
 import com.termux.shared.settings.properties.SharedProperties;
 import com.termux.shared.settings.properties.SharedPropertiesParser;
 import com.termux.shared.termux.TermuxConstants;
+import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
 
 import java.io.File;
 import java.util.HashMap;
@@ -525,7 +526,8 @@ public abstract class TermuxSharedProperties {
      * @return Returns the internal value for value.
      */
     public static String getExtraKeysInternalPropertyValueFromValue(String value) {
-        return SharedProperties.getDefaultIfNullOrEmpty(value, TermuxPropertyConstants.DEFAULT_IVALUE_EXTRA_KEYS);
+        String sanitized = ExtraKeysInfo.sanitizePropertiesInfo(value);
+        return SharedProperties.getDefaultIfNullOrEmpty(sanitized, TermuxPropertyConstants.DEFAULT_IVALUE_EXTRA_KEYS);
     }
 
     /**
